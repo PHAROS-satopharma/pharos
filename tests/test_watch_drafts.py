@@ -38,8 +38,27 @@ NOTHING = {"verdict": "nothing", "summary_ar": "مراجعة عن الأطفال
 
 @pytest.fixture(autouse=True)
 def no_real_token(monkeypatch):
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token-not-real")
     monkeypatch.delenv("DRY_RUN", raising=False)
+
+
+class Telegram:
+    """Telegram taking every message, or refusing the chats in ``refuse``."""
+
+    def __init__(self, refuse=()) -> None:
+        self.refuse, self.sent = set(refuse), []
+
+    def send_message(self, chat_id: int, text: str) -> int:
+        if chat_id in self.refuse:
+            from collectors.alerts import TelegramError
+            raise TelegramError("Forbidden: bot was blocked by the user")
+        self.sent.append((chat_id, text))
+        return len(self.sent)
+
+
+def live(store, telegram=None) -> Notifier:
+    """A notifier that really sends, to the stub (a dry run reaches nobody, so nothing would count as told)."""
+    return Notifier(store, {**store.settings(), "telegram_dry_run": False}, telegram=telegram or Telegram())
 
 
 class MemoryState:
@@ -52,8 +71,13 @@ class MemoryState:
                      for p in papers}
 
     def waiting(self):
-        return [k for k, r in self.rows.items()
-                if not r["baseline"] and r["status"] == "waiting" and r["attempts"] < wd.MAX_ATTEMPTS]
+        return [k for k, r in self.rows.items() if self.product is not None
+                and not r["baseline"] and r["status"] == "waiting" and r["attempts"] < wd.MAX_ATTEMPTS]
+
+    def release(self, rival_id, pmid, error):
+        row = self.rows[(rival_id, pmid)]
+        if row["status"] == "drafting":
+            row.update(status="failed" if row["attempts"] >= wd.MAX_ATTEMPTS else "waiting", error=error)
 
     def claim(self, rival_id, pmid):
         row = self.rows.get((rival_id, pmid))
@@ -69,7 +93,7 @@ class MemoryState:
             to_check_ar=f.get("to_check_ar"), post_ar=post, model=model, error=error)
 
     def untold(self):
-        return [{**r, "name_en": "caffeine", "ingredient_id": "ing-w", "beside": "Garcinia cambogia"}
+        return [{"ingredient_id": "ing-w", **r, "name_en": "caffeine", "beside": "Garcinia cambogia"}
                 for r in self.rows.values()
                 if r["status"] == "ready" and r.get("verdict") == "post"
                 and (r["told_at"] is None or (r["post_ar"] and r["post_told_at"] is None))]
@@ -224,20 +248,20 @@ def titled(*titles):
 def test_two_refusals_in_a_row_stop_the_run_and_spend_no_attempt(caplog):
     s, state = lane_store(), MemoryState(titled("First", "Second", "Third", "Fourth"))
     reader = refuses()
-    assert wd.run(state, Notifier(s, s.settings()), drafter=reader) == (
+    assert wd.run(state, live(s), drafter=reader) == (
         "0 reviews read, 0 worth a post, 0 drafts told, the reader refused the requests: 2 put back to wait, "
         "2 left for the next run")
     assert len(reader.asked) == wd.REFUSED_STOP == 2                       # never once for every review that waits
     assert all((r["status"], r["attempts"]) == ("waiting", 0) for r in state.rows.values())
     assert "HTTP 400" in state.rows[("rv-1", "811")]["error"]              # the reason stays on the review
     assert caplog.text.count("the reader refused a watch draft") == 2 and "invalid_request_error: no" in caplog.text
-    assert wd.run(state, Notifier(s, s.settings()), drafter=answers(*[ANSWER] * 4)).startswith("4 reviews read")
+    assert wd.run(state, live(s), drafter=answers(*[ANSWER] * 4)).startswith("4 reviews read")
     assert all(r["status"] == "ready" and r["error"] is None for r in state.rows.values())
 
 
 def test_a_reader_that_starts_refusing_mid_run_stops_it_and_what_was_read_is_kept():
     s, state = lane_store(), MemoryState(titled("First", "Second", "Third", "Fourth"))
-    assert wd.run(state, Notifier(s, s.settings()), drafter=refuses(unless=lambda t: "Title: First" in t)) == (
+    assert wd.run(state, live(s), drafter=refuses(unless=lambda t: "Title: First" in t)) == (
         "1 review read, 1 worth a post, 1 draft told, the reader refused the requests: 2 put back to wait, "
         "1 left for the next run")
     assert [(r["status"], r["attempts"]) for r in state.rows.values()] == [
@@ -248,19 +272,19 @@ def test_a_lone_refusal_is_the_reviews_own_only_when_the_run_read_others():
     for alone in ("First", "Third"):                                       # refused before the others, or after them
         s, state = lane_store(), MemoryState(titled("First", "Second", "Third"))
         reader = refuses(unless=lambda t, alone=alone: f"Title: {alone}" not in t)
-        assert wd.run(state, Notifier(s, s.settings()), drafter=reader) == (
+        assert wd.run(state, live(s), drafter=reader) == (
             "2 reviews read, 2 worth a post, 2 drafts told, 1 failed")
         (own,) = [r for r in state.rows.values() if r["title"] == alone]
         assert (own["status"], own["attempts"]) == ("failed", 1) and "HTTP 400" in own["error"]
 
     s, state = lane_store(), MemoryState(titled("First", "Second", "Third", "Fourth"))
     reader = refuses(unless=lambda t: "Title: Second" in t or "Title: Fourth" in t)
-    assert wd.run(state, Notifier(s, s.settings()), drafter=reader) == (   # two refusals, a review read between them
+    assert wd.run(state, live(s), drafter=reader) == (   # two refusals, a review read between them
         "2 reviews read, 2 worth a post, 2 drafts told, 2 failed")
     assert len(reader.asked) == 4
 
     s, state = lane_store(), MemoryState(titled("Only"))                   # nothing says the fault is the review's
-    assert wd.run(state, Notifier(s, s.settings()), drafter=refuses()) == (
+    assert wd.run(state, live(s), drafter=refuses()) == (
         "0 reviews read, 0 worth a post, 0 drafts told, the reader refused the requests: 1 put back to wait")
     assert (state.rows[("rv-1", "811")]["status"], state.rows[("rv-1", "811")]["attempts"]) == ("waiting", 0)
 
@@ -400,7 +424,7 @@ def test_a_passing_failure_waits_and_the_last_attempt_or_no_product_fails():
 # ───────────────────────────── telling ─────────────────────────────
 def test_a_draft_reaches_only_the_watch_ingredients_own_people_in_two_messages():
     s, state = lane_store(), MemoryState([REVIEW, BABIES])
-    words = wd.run(state, Notifier(s, s.settings()), drafter=answers(ANSWER, NOTHING))
+    words = wd.run(state, live(s), drafter=answers(ANSWER, NOTHING))
     assert words == "2 reviews read, 1 worth a post, 1 draft told"
     assert [(n["person_id"], n["kind"], n["issue_id"]) for n in s.notification] == [
         ("owner", "immediate", None), ("owner", "immediate", None)]          # never the QPPV, never as a notice
@@ -411,14 +435,14 @@ def test_a_draft_reaches_only_the_watch_ingredients_own_people_in_two_messages()
     assert '<a href="https://pubmed.ncbi.nlm.nih.gov/42033594/">Open the reference</a>' in reading
     assert post == state.rows[("rv-1", "42033594")]["post_ar"].replace("&", "&amp;")     # the post alone, ready to copy
     assert "preterm" not in reading + post                                   # the one not worth a post is told to nobody
-    assert wd.run(state, Notifier(s, s.settings()), drafter=answers()) == "0 reviews read, 0 worth a post, 0 drafts told"
+    assert wd.run(state, live(s), drafter=answers()) == "0 reviews read, 0 worth a post, 0 drafts told"
     assert len(s.notification) == 2 and "caffeine" not in words              # the public log names no ingredient
 
 
 def test_a_withheld_post_still_tells_the_reading_and_says_why_there_is_no_post():
     unsafe = {**ANSWER, "post_ar": "ده أأمن لكم"}
     s, state = lane_store(), MemoryState([REVIEW])
-    wd.run(state, Notifier(s, s.settings()), drafter=answers(unsafe, unsafe))
+    wd.run(state, live(s), drafter=answers(unsafe, unsafe))
     (note,) = s.notification
     assert "مفيش بوست جاهز" in note["summary"] and "أأمن" in note["summary"]
 
@@ -427,7 +451,7 @@ class Refusing:
     """Telegram refuses everything, or only the second message."""
 
     def __init__(self, store, fail_from: int = 1) -> None:
-        self.inner, self.fail_from, self.sent = Notifier(store, store.settings()), fail_from, []
+        self.inner, self.fail_from, self.sent = live(store), fail_from, []
 
     def watch_message(self, ingredient_id, text):
         self.sent.append(text)
@@ -441,23 +465,24 @@ def test_what_telegram_refused_is_sent_by_the_next_run_without_asking_the_reader
     assert wd.run(state, half, drafter=answers()).endswith("0 drafts told")
     row = state.rows[("rv-1", "42033594")]
     assert row["told_at"] and row["post_told_at"] is None
-    assert wd.run(state, Notifier(s, s.settings()), drafter=answers()).endswith("1 draft told")
+    assert wd.run(state, live(s), drafter=answers()).endswith("1 draft told")
     assert s.notification[-1]["summary"] == row["post_ar"].replace("&", "&amp;") and len(s.notification) == 2
 
 
 def test_a_run_that_cannot_reach_the_reader_drafts_nothing_and_still_tells_what_is_ready():
     s, state = lane_store(), MemoryState([REVIEW, BABIES])
     wd.draft_one(state, "rv-1", "42033594", drafter=answers(ANSWER))
-    assert wd.run(state, Notifier(s, s.settings()), drafter=None) == "0 reviews read, 0 worth a post, 1 draft told"
+    assert wd.run(state, live(s), drafter=None) == "0 reviews read, 0 worth a post, 1 draft told"
     assert state.rows[("rv-1", "43152436")]["status"] == "waiting" and len(s.notification) == 2
 
 
 def test_no_more_than_five_drafts_are_told_in_one_run():
-    papers = [{**REVIEW, "pmid": str(500 + k)} for k in range(7)]
+    papers = [{**REVIEW, "pmid": str(500 + k), "url": f"https://pubmed.ncbi.nlm.nih.gov/{500 + k}/"} for k in range(7)]
     s, state = lane_store(), MemoryState(papers)
-    words = wd.run(state, Notifier(s, s.settings()), drafter=answers(*[ANSWER] * 7))
+    each = [{**ANSWER, "post_ar": f"{LINES} ({k})"} for k in range(7)]      # seven posts, each its own
+    words = wd.run(state, live(s), drafter=answers(*each))
     assert words == "7 reviews read, 7 worth a post, 5 drafts told" and len(s.notification) == 10
-    assert wd.run(state, Notifier(s, s.settings()), drafter=answers()).endswith("2 drafts told")
+    assert wd.run(state, live(s), drafter=answers()).endswith("2 drafts told")
 
 
 def test_a_run_out_of_time_leaves_the_rest_untouched_for_the_next_run():
@@ -465,12 +490,13 @@ def test_a_run_out_of_time_leaves_the_rest_untouched_for_the_next_run():
     s, state = lane_store(), MemoryState(papers)
     ticks = iter([0, 10, 200, 361, 9999])                    # the start, then one look before each review
 
-    words = wd.run(state, Notifier(s, s.settings()), drafter=answers(ANSWER, ANSWER), clock=lambda: next(ticks))
+    words = wd.run(state, live(s), drafter=answers(ANSWER, ANSWER), clock=lambda: next(ticks))
     assert words == "2 reviews read, 2 worth a post, 2 drafts told, 2 left for the next run"
     late = [state.rows[("rv-1", p)] for p in ("702", "703")]
     assert all(r["status"] == "waiting" and r["attempts"] == 0 for r in late)     # no attempt is spent on them
-    assert wd.BUDGET_S + wd.REQUEST_S + 60 < 600             # the step's ten minutes in the collection
-    assert wd.run(state, Notifier(s, s.settings()), drafter=answers(ANSWER, ANSWER)).startswith("2 reviews read")
+    # the step's ten minutes in the collection: the last review taken makes two requests at most, each tried once
+    assert wd.BUDGET_S + 2 * wd.REQUEST_S + 60 < 600
+    assert wd.run(state, live(s), drafter=answers(ANSWER, ANSWER)).startswith("2 reviews read")
 
 
 def test_one_broken_draft_never_stops_the_others(caplog):
@@ -481,6 +507,90 @@ def test_one_broken_draft_never_stops_the_others(caplog):
             raise RuntimeError("caffeine must not be printed")
         return dict(ANSWER), "claude-opus-5-5"
 
-    assert wd.run(state, Notifier(s, s.settings()), drafter=drafter) == (
+    assert wd.run(state, live(s), drafter=drafter) == (
         "1 review read, 1 worth a post, 1 draft told, 1 to try again")
     assert "caffeine" not in caplog.text
+
+
+def test_the_reader_is_asked_once_a_request_and_never_again_by_the_client(monkeypatch):
+    made = []
+
+    class Client:
+        def with_options(self, **options):
+            made.append(options)
+            return self
+
+        @property
+        def messages(self):
+            return SimpleNamespace(create=lambda **k: (made.append(k["timeout"]), SimpleNamespace(
+                stop_reason="end_turn", model="claude-opus-5-5",
+                content=[SimpleNamespace(type="text", text=json.dumps(NOTHING))]))[1])
+
+    from collectors.core import claude
+    monkeypatch.setattr(claude, "client", lambda: Client())
+    wd.call_drafter("x")
+    assert made == [{"max_retries": 0}, wd.REQUEST_S]
+
+
+def test_a_draft_that_keeps_breaking_is_failed_with_its_reason_and_never_left_drafting():
+    s, state = lane_store(), MemoryState([REVIEW])
+
+    def broken(text):
+        raise RuntimeError("no")
+
+    for _ in range(wd.MAX_ATTEMPTS):
+        assert state.rows[("rv-1", "42033594")]["status"] == "waiting"
+        wd.run(state, live(s), drafter=broken)
+    row = state.rows[("rv-1", "42033594")]
+    assert row["status"] == "failed" and row["error"] == "The draft could not be made (RuntimeError)."
+
+
+def test_a_review_waits_untouched_until_the_products_words_are_set():
+    s, state = lane_store(), MemoryState([REVIEW], product=None)
+    assert wd.run(state, live(s), drafter=answers()) == "0 reviews read, 0 worth a post, 0 drafts told"
+    row = state.rows[("rv-1", "42033594")]
+    assert row["status"] == "waiting" and row["attempts"] == 0
+    state.product = PRODUCT
+    assert wd.run(state, live(s), drafter=answers(ANSWER)).startswith("1 review read, 1 worth a post")
+
+
+def test_drafts_that_cannot_be_told_never_hold_back_another_ingredients():
+    papers = [{**REVIEW, "pmid": str(900 + k)} for k in range(7)]
+    s, state = lane_store(), MemoryState(papers)
+    for k in range(6):                                       # six drafts of an ingredient nobody is subscribed to
+        state.rows[("rv-1", str(900 + k))]["ingredient_id"] = "ing-nobody"
+    for p in papers:
+        wd.draft_one(state, "rv-1", p["pmid"], drafter=answers(ANSWER))
+    inner = live(s)
+
+    class OneIngredient:
+        asked = 0
+
+        def watch_message(self, ingredient_id, text):
+            self.asked += 1
+            return inner.watch_message(ingredient_id, text) if ingredient_id == "ing-w" else 0
+
+    notifier = OneIngredient()
+    assert wd.run(state, notifier, drafter=None).endswith("1 draft told")
+    assert state.rows[("rv-1", "906")]["post_told_at"] and not state.rows[("rv-1", "900")]["told_at"]
+    assert notifier.asked == 3                               # the stuck ingredient is asked once a run, not six times
+
+
+def test_a_person_telegram_refused_gets_the_draft_from_a_later_run():
+    s, state = lane_store(), MemoryState([REVIEW])
+    s.person["second"] = {"id": "second", "full_name": "A Second", "telegram_chat_id": 333, "role": "admin",
+                          "active": True}
+    s.subscription.append({"person_id": "second", "kind": "ingredient", "ingredient_id": "ing-w"})
+    tg = Telegram(refuse={333})
+    assert wd.run(state, live(s, tg), drafter=answers(ANSWER)).endswith("1 draft told")     # the owner has it
+    assert {chat for chat, _ in tg.sent} == {111}
+    tg.refuse = set()
+    wd.run(state, live(s, tg), drafter=answers())
+    assert [chat for chat, _ in tg.sent] == [111, 111, 333, 333]            # both messages, once, to her alone
+    wd.run(state, live(s, tg), drafter=answers())
+    assert len(tg.sent) == 4
+
+
+@pytest.mark.parametrize("text, found", [("رقم 12 في القائمة", False), ("رقم 1 في القائمة", True), ("رقم 1.", True)])
+def test_a_number_in_a_refused_entry_is_not_a_longer_number(text, found):
+    assert bool(wd.refused(text, ["رقم 1"])) is found

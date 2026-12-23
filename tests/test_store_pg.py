@@ -1004,9 +1004,12 @@ def test_the_lane_readers_tables_keep_a_baseline_and_what_was_told(store, tag):
 
     watch = _watch_ingredient(store, tag)
     state = State(store.db)
-    assert not state.searched(watch, "caers")
+    assert not state.searched(watch, "caers") and state.last_search(watch, "caers") is None
     state.mark_searched(watch, "caers", ["a", "b"], 2)
+    assert state.last_search(watch, "caers")["names"] == ["a", "b"]
     state.mark_searched(watch, "caers", ["a"], 3)                          # a second read replaces the first
+    last = state.last_search(watch, "caers")
+    assert last["names"] == ["a"] and last["searched_at"].date() >= date(2026, 12, 23)
     assert state.searched(watch, "caers") and not state.searched(watch, "livertox")
     chapter = {"ref": "livertox:NBK1", "title": "Watchberry", "url": "https://www.ncbi.nlm.nih.gov/books/NBK1/",
                "updated_on": date(2019, 2, 13)}
@@ -1057,7 +1060,7 @@ def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, ta
     reader.rival_read(rival["id"])
     assert reader.known_papers(rival["id"]) == {"101", "102", "103"}
     assert reader.rivals(watch)[0]["first"] is False
-    assert [k for k in drafts.waiting() if k[0] == rival["id"]] == [(rival["id"], "101"), (rival["id"], "102")]
+    assert [k for k in drafts.waiting() if k[0] == rival["id"]] == []       # no product's words yet: not drafted
 
     row = drafts.claim(rival["id"], "101")
     assert (row["title"], row["published_on"], row["kinds"], row["attempts"]) == (
@@ -1070,7 +1073,12 @@ def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, ta
                                       never)
            values (%(i)s, 'محتارين؟', 'سليمو', 'خالي من', null, 'السعر واللينك', 'السطر الثابت', %(n)s)""",
         {"i": watch, "n": ["آمن", "علاج*"]})
-    drafts.save(rival["id"], "101", status="waiting", error="The reader could not be reached. Try again.")
+    assert [k for k in drafts.waiting() if k[0] == rival["id"]] == [(rival["id"], "102")]   # 101 is being drafted
+    drafts.release(rival["id"], "101", "The draft could not be made (RuntimeError).")       # a draft that broke
+    assert [k for k in drafts.waiting() if k[0] == rival["id"]] == [(rival["id"], "101"), (rival["id"], "102")]
+    drafts.release(rival["id"], "102", "never taken: left as it is")
+    assert store.db.fetchone("select error from watch_paper where rival_id = %(r)s::uuid and pmid = '102'",
+                             {"r": rival["id"]})["error"] is None
     row = drafts.claim(rival["id"], "101")
     assert row["attempts"] == 2
     assert (row["product_ar"], row["free_of_ar"], row["closing_ar"], row["never"]) == (
@@ -1099,6 +1107,13 @@ def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, ta
                      {"n": MAX_ATTEMPTS, "r": rival["id"]})
     assert drafts.claim(rival["id"], "102") is None                         # the attempts are spent
     assert (rival["id"], "102") not in drafts.waiting()
+    store.db.execute("update watch_paper set status = 'drafting' where rival_id = %(r)s::uuid and pmid = '102'",
+                     {"r": rival["id"]})
+    drafts.release(rival["id"], "102", "The draft could not be made (RuntimeError).")       # its last attempt broke
+    assert store.db.fetchone("select status, error from watch_paper where rival_id = %(r)s::uuid and pmid = '102'",
+                             {"r": rival["id"]}) == {"status": "failed",
+                                                     "error": "The draft could not be made (RuntimeError)."}
+
 
     # a review failed by a refusal that was not its own waits again, the attempt not counted (give_back)
     store.db.execute(
@@ -1111,3 +1126,27 @@ def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, ta
     assert (kept["102"]["status"], kept["102"]["attempts"]) == ("waiting", 0) and "HTTP 400" in kept["102"]["error"]
     assert kept["101"]["status"] == "ready"
     assert (rival["id"], "102") in drafts.waiting()
+
+
+def test_a_refused_product_watch_message_is_owed_to_who_never_got_it(store, tag):
+    """What retry_refused_watch sends again: by person and text, never a notice's alert, a dry run or an old one."""
+    got = _person(store, tag, "Got")
+    refused = _person(store, tag, "Refused")
+    gone = _person(store, tag, "Gone", active=False)
+    now = datetime.now(timezone.utc)
+    text = f"<b>PHAROS</b> · product watch {tag}"
+
+    def note(person, *, error=None, message=None, dry=False, at=now, summary=text):
+        store.insert_notification(person_id=person, issue_id=None, kind="immediate", dry_run=dry,
+                                  tg_message_id=message, error=error, summary=summary, sent_at=at)
+
+    note(got, message=7)
+    note(refused, error="Forbidden")
+    note(gone, error="Forbidden")                                           # no longer active: nothing is owed
+    note(refused, dry=True, summary=f"dry {tag}")                           # a dry run is never owed
+    note(refused, error="Forbidden", summary=f"old {tag}", at=now - timedelta(days=3))
+    owed = [r for r in store.refused_watch(now - timedelta(days=2)) if tag in r["summary"]]
+    assert [(r["person_id"], r["summary"]) for r in owed] == [(refused, text)]
+    assert owed[0]["telegram_chat_id"]
+    note(refused, message=8)                                                # the retry arrived
+    assert [r for r in store.refused_watch(now - timedelta(days=2)) if tag in r["summary"]] == []

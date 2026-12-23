@@ -773,6 +773,21 @@ class Store:
             out.setdefault(str(r["issue_id"]), set()).add(str(r["person_id"]))
         return out
 
+    def refused_watch(self, since: datetime) -> list[dict]:
+        """The product watch messages (immediate, with no notice) first refused since ``since`` that their person
+        never got: {person_id, telegram_chat_id, summary}, for people still active with Telegram linked. The
+        window counts from the first refusal, as for refused_alerts."""
+        rows = self.db.fetchall(
+            """select n.person_id::text as person_id, p.telegram_chat_id, n.summary
+                 from notification n
+                 join person p on p.id = n.person_id and p.active and p.telegram_chat_id is not null
+                where n.kind = 'immediate' and n.issue_id is null and n.summary is not null and not n.dry_run
+                group by n.person_id, p.telegram_chat_id, n.summary
+               having bool_and(n.error is not null and n.tg_message_id is null)
+                  and min(n.sent_at) >= %(s)s
+                order by min(n.sent_at)""", {"s": since})
+        return [dict(r) for r in rows]
+
     def class_only_issues_since(self, since: datetime) -> list[str]:
         rows = self.db.fetchall(
             """select i.id from issue i

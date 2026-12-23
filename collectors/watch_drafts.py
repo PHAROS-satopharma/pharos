@@ -25,9 +25,10 @@ in two messages: the reading (what the review found, why it is worth a post, wha
 then the post alone, ready to copy. A review not worth a post is kept and told to nobody. Nothing is published from
 here: a person decides.
 
-A run stops taking new reviews ``BUDGET_S`` seconds in, and one request to the reader waits ``REQUEST_S`` at most,
-so the step always ends inside its ten minutes in the collection (a step that ran out of time would turn the whole
-collection red). What is left waits for the next run, four hours later.
+A run stops taking new reviews ``BUDGET_S`` seconds in, and one request to the reader waits ``REQUEST_S`` at most
+and is never repeated by the client itself (a draft makes two requests at most), so the step always ends inside its
+ten minutes in the collection (a step that ran out of time would turn the whole collection red). What is left waits
+for the next run, four hours later.
 
 A request the reader refuses outright (an HTTP 4xx, before anything is read) is the request's fault or the
 account's, never the review's. So the run tries the next review, and at the second refusal in a row, or when it
@@ -59,8 +60,8 @@ MAX_TOKENS = 3000
 MAX_ATTEMPTS = 3
 STALE = "20 minutes"          # a draft started this long ago and never finished (the run died) is taken again
 TELL_MAX = 5                  # drafts told in one run; the others go with the next runs
-BUDGET_S = 360                # a run takes no new review after this long; the step has ten minutes in all
-REQUEST_S = 120               # one request to the reader waits this long at most
+BUDGET_S = 280                # a run takes no new review after this long; the step has ten minutes in all
+REQUEST_S = 120               # one request to the reader waits this long at most; a draft makes two at most
 MAX_ABSTRACT = 12000          # characters of the abstract given to the reader
 REFUSED_STOP = 2              # requests refused in a row, nothing read between: the reader refuses the run
 REASON_MAX = 200              # characters of the reader's own reason kept from a refusal
@@ -164,7 +165,9 @@ def call_drafter(text: str, client: Any = None) -> tuple[dict, str]:
 
     from collectors.core import claude
 
-    client = client or claude.client()
+    # No retry by the client itself: it would repeat a request that timed out twice more, each for REQUEST_S,
+    # and carry the run past the step's ten minutes. A failure here waits for the next run instead.
+    client = client or claude.client().with_options(max_retries=0)
     try:
         message = client.messages.create(
             model=MODEL,
@@ -230,7 +233,7 @@ def refused(text: str, never: list[str]) -> list[str]:
         if re.search("[a-z]", needle):
             hit = needle in hay
         else:
-            pattern = f"(?<![{_LETTERS}]){_JOINED}{re.escape(needle)}" + ("" if any_ending else f"(?![{_LETTERS}])")
+            pattern = f"(?<![{_LETTERS}]){_JOINED}{re.escape(needle)}" + ("" if any_ending else f"(?![{_LETTERS}0-9])")
             hit = re.search(pattern, hay) is not None
         if hit and entry not in out:
             out.append(entry)
@@ -292,8 +295,14 @@ class State:
         self.db = db
 
     def waiting(self) -> list[tuple[str, str]]:
+        """The reviews to draft, oldest first. One whose watch ingredient has no product's words yet
+        (watch_product) is left alone, with no attempt spent: it is drafted once they are set."""
         rows = self.db.fetchall(
-            f"select rival_id::text as rival_id, pmid from watch_paper where {_WAITS} order by first_seen_at, pmid")
+            f"""select p.rival_id::text as rival_id, p.pmid
+                  from watch_paper p join watch_rival r on r.id = p.rival_id
+                 where exists (select 1 from watch_product w where w.ingredient_id = r.ingredient_id)
+                   and {_WAITS}
+                 order by p.first_seen_at, p.pmid""")
         return [(r["rival_id"], r["pmid"]) for r in rows]
 
     def claim(self, rival_id: str, pmid: str) -> dict | None:
@@ -324,6 +333,15 @@ class State:
                 where rival_id = %(r)s::uuid and pmid = %(p)s""",
             {"s": status, "v": f.get("verdict"), "sum": f.get("summary_ar") or None, "why": f.get("reason_ar") or None,
              "chk": f.get("to_check_ar") or None, "post": post, "m": model, "e": error, "r": rival_id, "p": pmid})
+
+    def release(self, rival_id: str, pmid: str, error: str) -> None:
+        """A draft this run took and could not finish for a reason of its own (not the reader's): it waits again,
+        or is failed with the reason once its attempts are spent, never left "drafting" for ever."""
+        self.db.execute(
+            f"""update watch_paper
+                   set status = case when attempts >= {MAX_ATTEMPTS} then 'failed' else 'waiting' end, error = %(e)s
+                 where rival_id = %(r)s::uuid and pmid = %(p)s and status = 'drafting'""",
+            {"r": rival_id, "p": pmid, "e": error})
 
     def untold(self) -> list[dict]:
         """The drafts worth a post whose reading, or whose post, has not reached its people yet; oldest first."""
@@ -424,9 +442,13 @@ def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, 
             continue
         try:
             status = draft_one(state, rival_id, pmid, drafter=drafter)
-        except Exception as exc:  # noqa: BLE001 - one draft never stops the others; it is taken again when stale
+        except Exception as exc:  # noqa: BLE001 - one draft never stops the others
             log.error("a watch draft could not be made (%s)", type(exc).__name__)
             status = "waiting"
+            try:
+                state.release(rival_id, pmid, f"The draft could not be made ({type(exc).__name__}).")
+            except Exception:  # noqa: BLE001 - left "drafting": it is taken again when stale
+                pass
         if status == "refused":
             refused.append((rival_id, pmid))
             stopped = len(refused) >= REFUSED_STOP
@@ -447,12 +469,32 @@ def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, 
                 counts["failed"] += 1
     else:
         counts["failed"] += len(refused)
-    told = 0
-    for row in state.untold()[:TELL_MAX]:
+    # Five drafts told a run. A draft that cannot be told (nobody subscribed to its ingredient, Telegram refusing)
+    # never holds back the ones behind it: the rest of its ingredient's drafts are passed over in this run, and
+    # the other ingredients' go on.
+    told, stuck = 0, set()
+    for row in state.untold():
+        if told >= TELL_MAX:
+            break
+        if row["ingredient_id"] in stuck:
+            continue
         try:
-            told += tell_one(state, notifier, row)
+            ok = tell_one(state, notifier, row)
         except Exception as exc:  # noqa: BLE001 - one message never stops the others
             log.error("a watch draft could not be told (%s)", type(exc).__name__)
+            ok = False
+        told += ok
+        if not ok:
+            stuck.add(row["ingredient_id"])
+    # a person Telegram refused while another got the message (product watch news or a draft) is tried again
+    retry = getattr(notifier, "retry_refused_watch", None)
+    if retry is not None:
+        try:
+            again = retry()
+            if again:
+                log.info("%d product watch message(s) Telegram had refused arrived now", again)
+        except Exception as exc:  # noqa: BLE001 - the retry never fails the run
+            log.error("the refused product watch messages could not be tried again (%s)", type(exc).__name__)
     read = counts["post"] + counts["nothing"]
     return (f"{read} review{'' if read == 1 else 's'} read, {counts['post']} worth a post, "
             f"{told} draft{'' if told == 1 else 's'} told"
