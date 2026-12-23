@@ -15,6 +15,7 @@ from collectors.core.registry import CatalogueError, load_catalogue, sync_catalo
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "supabase" / "migrations" / "0032_sources_horizontal.sql"
 READ_0038 = ROOT / "supabase" / "migrations" / "0038_her_pages_read.sql"
+SWISS_0121 = ROOT / "supabase" / "migrations" / "0121_swissmedic_new_site.sql"
 FDA_0065 = ROOT / "supabase" / "migrations" / "0065_fda_govdelivery.sql"
 CHANGE = re.compile(r"^\s*\('([A-Z_]+)', '([^']+)', '([^']+)', '\{([^}]*)\}', (true|false), "
                     r"(null|'(?:[^']|'')*')\),?$")
@@ -75,8 +76,16 @@ def fda_change() -> dict:
             "partial": "partial = false" not in stmt, "note": note}
 
 
+def swiss_changes() -> list[dict]:
+    """0121's rows: Swissmedic's two pages after its website was replaced."""
+    body = SWISS_0121.read_text(encoding="utf-8").split("from (values", 1)[1].split(") as v(", 1)[0]
+    rows = re.findall(r"\('([A-Z_]+)', '([^']+)', '([^']+)', ('(?:[^']|'')*')\)", body)
+    assert len(rows) == 2
+    return [{"regulator": reg, "old": old, "url": url, "note": _text(note)} for reg, old, url, note in rows]
+
+
 def pages() -> list[dict]:
-    """Her pages as the database holds them after 0038 and 0065."""
+    """Her pages as the database holds them after 0038, 0065 and 0121."""
     rows = seed()
     for c in changes():
         hit = [p for p in rows if p["regulator"] == c["regulator"] and p["url"] == c["old"]]
@@ -86,6 +95,10 @@ def pages() -> list[dict]:
     hit = [p for p in rows if p["regulator"] == c["regulator"] and p["url"] == c["old"]]
     assert len(hit) == 1, f"0065 changes a page 0038 does not leave: {c['old']}"
     hit[0].update(read_by=c["read_by"], partial=c["partial"], note=c["note"])
+    for c in swiss_changes():
+        hit = [p for p in rows if p["regulator"] == c["regulator"] and p["url"] == c["old"]]
+        assert len(hit) == 1, f"0121 changes a page 0038 does not leave: {c['old']}"
+        hit[0].update(url=c["url"], note=c["note"])
     return rows
 
 
@@ -164,7 +177,7 @@ def test_her_exact_addresses_are_kept():
 
 
 def test_a_moved_page_keeps_her_address_in_its_note():
-    for c in CHANGES:
+    for c in CHANGES + swiss_changes():
         if c["url"] != c["old"]:
             assert c["old"] in (c["note"] or ""), c["old"]
     hpra = next(p for p in PAGES if p["regulator"] == "HPRA" and p["kind"] == "safety")

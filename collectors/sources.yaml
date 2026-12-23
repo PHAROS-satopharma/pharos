@@ -713,32 +713,37 @@ sources:
     regulator: SWISSMEDIC
     kind: safety
     channel: html
-    url: https://www.swissmedic.ch/swissmedic/de/home/humanarzneimittel/marktueberwachung/health-professional-communication--hpc-.html
-    page: https://www.swissmedic.ch/swissmedic/en/home/humanarzneimittel/market-surveillance/health-professional-communication--hpc-.html
+    url: https://www.swissmedic.ch/de/product-safety/pharmacovigilance/dhpc.html
+    page: https://www.swissmedic.ch/en/product-safety/pharmacovigilance/dhpc.html
     parser: swissmedic
     languages: [de, fr, it]
     schedule: 4h
     expected_max_gap_days: 45
-    notes: The listing is read in the national languages (de/fr/it), one page each (checked 5 Nov 2026).
+    notes: Read from the Excel list of every letter since 2024 on this page, each letter in German, French and Italian (checked 23 Dec 2026).
     options:
-      urls:
-        de: https://www.swissmedic.ch/swissmedic/de/home/humanarzneimittel/marktueberwachung/health-professional-communication--hpc-.html
-        fr: https://www.swissmedic.ch/swissmedic/fr/home/medicaments-a-usage-humain/surveillance-du-marche/health-professional-communication--hpc-.html
-        it: https://www.swissmedic.ch/swissmedic/it/home/medicamenti-per-uso-umano/sorveglianza-del-mercato/health-professional-communication--hpc-.html
+      # Swissmedic's new website opened on 1 Dec 2026. The old one was read until 30 Nov; its newest letter
+      # was dated 4 Nov, so letters up to then are held under their old addresses.
+      new_from: 2026-11-05
+      gap_check: false      # the list holds every letter since 2024: nothing can drop off it
 
   - id: swissmedic-updates
     regulator: SWISSMEDIC
     kind: safety
     channel: html
-    # "New on this website": everything Swissmedic posts (DHPCs, batch recalls, Vigilance News, the
-    # Journal, guidance), 40 at a time, about two months (checked 6 Nov 2026). No feed of its own.
-    url: https://www.swissmedic.ch/swissmedic/en/home/news/updates.html
-    page: https://www.swissmedic.ch/swissmedic/en/home/news/updates.html
+    # Letters, batch recalls, out-of-stock notices, Vigilance News and announcements, from the site's page
+    # list (checked 23 Dec 2026). No feed of its own; the news list on the page is drawn by script.
+    url: https://www.swissmedic.ch/en/sitemap.xml
+    page: https://www.swissmedic.ch/en/news-reference/news.html
     parser: swissmedic
     languages: [en]
     schedule: 12h
     expected_max_gap_days: 21
-    options: {page: updates}
+    options:
+      page: updates
+      new_from: 2026-11-30          # the last day the old website was read
+      modified_from: "2026-12-03T06:00:00+01:00"    # the old pages were all loaded before this
+      also:                         # posted while the website moved, so never read on the old one
+        - https://www.swissmedic.ch/en/product-safety/medicines-market-surveillance/batch-recalls-human-medicines/chargenrueckruf-tavneos-hartkapseln
 
   - id: medsafe-dhcp
     regulator: MEDSAFE

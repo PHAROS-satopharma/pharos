@@ -69,42 +69,60 @@ def test_ema_news_changed_page_raises():
 
 # ───────────────────────────── Swissmedic ─────────────────────────────
 
-SM_UPDATES = "https://www.swissmedic.ch/swissmedic/en/home/news/updates.html"
-JOURNAL = "https://www.swissmedic.ch/swissmedic/en/home/about-us/publications/swissmedic-journal.html"
+SM_SITEMAP = "https://www.swissmedic.ch/en/sitemap.xml"
+SM = "https://www.swissmedic.ch/en/product-safety/"
+TAVNEOS = SM + "medicines-market-surveillance/batch-recalls-human-medicines/chargenrueckruf-tavneos-hartkapseln.html"
+VIGILANCE = SM + "pharmacovigilance/vigilance-news/swissmedic-vigilance-news-edition-37.html"
 
 
-def test_swissmedic_updates_keep_everything_swissmedic_posts():
+def swissmedic_updates():
     src = CATALOGUE["swissmedic-updates"]
-    assert src.url == SM_UPDATES and src.page_url == SM_UPDATES
-    items = swissmedic.list_items(FakeCtx({SM_UPDATES: "swissmedic-updates/list.html"}), src)
-    assert len(items) == 40 and len({i.external_id for i in items}) == 40
-    assert all(i.lang == "en" and i.published for i in items)
-    journal = items[0]
-    assert journal.title == "Swissmedic Journal" and journal.url == JOURNAL
-    assert journal.published == date(2026, 11, 5) and journal.doc_type == "newsletter"
-    assert journal.external_id == JOURNAL + "@2026-11-05"
-    by_title = {i.title: i for i in items}
-    assert by_title["DHPC – Respreeza (alpha-1-proteinasi inhibitor humanum)"].doc_type == "dhpc"
-    assert by_title["Wichtige Information von Swissmedic"].doc_type == "safety_update"
-    assert by_title["Batch recall – Elocom, Lösung zur Anwendung auf der Haut"].doc_type == "recall"
-    assert by_title["Eye disorders during amiodarone treatment"].doc_type == "newsletter"
-    assert by_title["Save the Date: Clinical Trials Symposium 2027"].doc_type == "other"
+    assert src.url == SM_SITEMAP
+    return src, swissmedic.list_items(FakeCtx({SM_SITEMAP: "swissmedic-updates/sitemap.xml"}), src)
 
 
-def test_swissmedic_journal_next_month_is_a_new_item():
-    # The Journal teaser links the same page every month: the date keeps each edition apart.
-    src = CATALOGUE["swissmedic-updates"]
-    page = fixture("swissmedic-updates/list.html").replace(b"05.11.2026", b"03.12.2026", 1)
-    items = swissmedic.parse_list(page, SM_UPDATES, src, "en")
-    assert items[0].url == JOURNAL and items[0].external_id == JOURNAL + "@2026-12-03"
+def test_swissmedic_updates_read_only_what_the_old_site_did_not_show():
+    _, items = swissmedic_updates()
+    urls = [i.url for i in items]
+    assert len(set(urls)) == len(urls)
+    # the newest change first; pages loaded in bulk when the site moved are left out, but for the recall
+    # posted while it moved
+    assert "nitrosamine" in urls[0] and urls[-1] == TAVNEOS
+    recalls = [u for u in urls if "/batch-recalls-human-medicines/" in u]
+    assert len(recalls) == 3
+    # only pages directly in a news section: no section page, no e-paper copy, no vacancy
+    assert VIGILANCE in urls
+    assert not [u for u in urls if "e-paper" in u or "job" in u or u.endswith("/dhpc.html")]
+    # not dated until the page is read, so the list never looks like a gap
+    assert all(i.published is None and i.lang == "en" for i in items)
 
 
-def test_swissmedic_hpc_ids_are_unchanged():
-    url = ("https://www.swissmedic.ch/swissmedic/de/home/humanarzneimittel/marktueberwachung/"
-           "health-professional-communication--hpc-.html")
-    items = swissmedic.parse_list(fixture("swissmedic-hpc/list_de.html"), url,
-                                  source("swissmedic-hpc", url, languages=["de"]), "de")
-    assert all(i.external_id == i.url for i in items)
+def test_swissmedic_update_takes_title_and_date_from_its_page():
+    src, items = swissmedic_updates()
+    ctx = FakeCtx({TAVNEOS: "swissmedic-updates/recall.html", VIGILANCE: "swissmedic-updates/vigilance_news.html"})
+    by_url = {i.url: i for i in items}
+    recall = swissmedic.fetch_detail(ctx, src, by_url[TAVNEOS])
+    assert recall.title == "Batch recall – Tavneos, Hartkapseln" and recall.doc_type == "recall"
+    assert recall.published == date(2026, 11, 30) and not swissmedic.is_history(recall)
+    assert "avacopan" in recall.body_text.lower() and recall.attachment_urls
+    # an older page edited after the move was read on the old site: stored, never announced again
+    news = swissmedic.fetch_detail(ctx, src, by_url[VIGILANCE])
+    assert news.title == "Swissmedic Vigilance-News Edition 37" and news.doc_type == "newsletter"
+    assert news.published == date(2026, 11, 3) and swissmedic.is_history(news)
+
+
+@pytest.mark.parametrize("slug, kind", [
+    ("DHPC – Vidaza", "dhpc"), ("HPC – Medicines containing betahistine", "safety_update"),
+    ("Identification of Red safety information", "safety_update")])
+def test_swissmedic_update_types_in_the_letters_section(slug, kind):
+    assert swissmedic.update_type(slug, SM + "pharmacovigilance/dhpc/x") == kind
+
+
+@pytest.mark.parametrize("body", [b"<html>moved</html>", b"<br>",
+                                  b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>'])
+def test_swissmedic_changed_sitemap_raises(body):
+    with pytest.raises(ParseError):
+        swissmedic.list_items(FakeCtx({SM_SITEMAP: body}), CATALOGUE["swissmedic-updates"])
 
 
 # ───────────────────────────── Medsafe ─────────────────────────────
