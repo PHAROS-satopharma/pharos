@@ -44,15 +44,14 @@ day before from 07:00 Cairo), at most four times a period; the run starts within
 week or day only when it has no report yet, so GitHub's late run changes nothing and a signed week keeps its
 fingerprint. A run by hand still makes it again. Its attempts are in `ops_alert_log` (kind `report_kick`).
 
-Every run has a time budget for the collection itself (`PHAROS_TIME_BUDGET_MIN`), and in a
+Every run has a time budget (`PHAROS_TIME_BUDGET_MIN`, about 10 minutes under the job's timeout), and in a
 normal run one source gets at most 10 minutes (NCBI literature 15). When the budget runs out the run stops starting new notices
 and sources and ends cleanly; what is left waits for the next run, and the source checked longest ago goes
 first next time. The screening log shows "time budget reached" on a source that was cut short. A source that
 found more new items than its `max_new_items` shows "item cap reached"; the rest are read on the next run, and
 the run does not count as complete, so NCBI literature reads the same days again. A run that
 crashes is recorded as not ok. Every run except the weekly one ends with a pack asked for on Reports, when one
-waits (at most 20 minutes, see *Packs on request*): the job's limit is the sum of what the
-steps may take, 100 minutes for the 4h, 12h and monthly runs and 130 for the daily and literature ones.
+waits (at most 20 minutes, see *Packs on request*): the 4h, 12h and monthly runs have 60 minutes, the daily 80.
 
 ## Actions minutes budget
 
@@ -1341,8 +1340,7 @@ ingredient before it, and the default) or `watch`.
     from January 2023). A report number not kept yet is told on Telegram, with its outcome, products and
     reactions as published; the reporter's age and sex are not kept. The message says a report is a suspicion
     somebody filed, not a proven effect.
-  - The first read of each is its baseline and is told to nobody; so are the FDA reports first found by the read
-    after a name was added. A message Telegram refused, or one nobody was
+  - The first read of each is its baseline and is told to nobody. A message Telegram refused, or one nobody was
     subscribed to receive, is told by the next run. The log prints counts only; a run in which every read failed
     ends red.
 - **Rival ingredients and drafted posts** (migration 0118; the owner, 23 December 2026: the product's posts are

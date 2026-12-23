@@ -28,9 +28,25 @@ GARCINIA = {"id": "ing-w", "inn_en": "Garcinia cambogia", "names": ["Garcinia ca
 
 @pytest.fixture(autouse=True)
 def no_real_token(monkeypatch):
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token-not-real")
     monkeypatch.delenv("DRY_RUN", raising=False)
     monkeypatch.delenv("NCBI_API_KEY", raising=False)
+
+
+class Telegram:
+    """Telegram taking every message."""
+
+    def __init__(self) -> None:
+        self.sent = []
+
+    def send_message(self, chat_id: int, text: str) -> int:
+        self.sent.append((chat_id, text))
+        return len(self.sent)
+
+
+def live(store) -> Notifier:
+    """A notifier that really sends, to the stub (a dry run reaches nobody, so nothing would count as told)."""
+    return Notifier(store, {**store.settings(), "telegram_dry_run": False}, telegram=Telegram())
 
 
 class MemoryState:
@@ -40,12 +56,16 @@ class MemoryState:
         self.search: dict[tuple[str, str], dict] = {}
         self.refs: dict[tuple[str, str], dict] = {}
         self.reports: dict[tuple[str, str], dict] = {}
+        self.day = TODAY                                   # the day a read is recorded on
 
     def searched(self, ingredient, reader):
-        return self.search.get((ingredient, reader), {}).get("names")
+        return (ingredient, reader) in self.search
+
+    def last_search(self, ingredient, reader):
+        return self.search.get((ingredient, reader))
 
     def mark_searched(self, ingredient, reader, names, found):
-        self.search[(ingredient, reader)] = {"names": names, "found": found}
+        self.search[(ingredient, reader)] = {"names": list(names), "found": found, "searched_at": self.day}
 
     def reference(self, ingredient, ref):
         return self.refs.get((ingredient, ref))
@@ -241,33 +261,69 @@ def test_reports_telegram_refused_wait_for_the_next_run_with_the_newer_ones():
 def test_a_long_list_names_ten_reports_and_counts_the_rest():
     reports = [{"report_number": f"R-{k:02d}", "created_on": None, "products": [], "reactions": [], "outcomes": []}
                for k in range(13)]
-    ((text, numbers),) = pw.reports_messages("Garcinia cambogia", reports)
-    assert len(numbers) == 13
+    text = pw.reports_message("Garcinia cambogia", reports)
     assert text.count("Open the report") == 10 and text.endswith("… and 3 more.")
     assert len(text) < 4000                                               # one Telegram message
 
 
-def test_long_reports_go_in_parts_telegram_takes_and_a_refused_part_waits():
-    reports = [{"report_number": f"R-{k:02d}", "created_on": None, "products": ["P" * 290], "outcomes": ["O" * 190],
-                "reactions": ["R" * 480]} for k in range(12)]
-    parts = pw.reports_messages("Garcinia cambogia", reports)
+def test_ten_reports_with_long_lists_go_in_parts_and_a_refused_part_waits():
+    long = [{"report_number": f"L-{k:02d}", "created_on": date(2027, 1, k + 1),
+             "products": ["GARCINIA CAMBOGIA EXTRACT 1000 MG WITH SIXTY PERCENT HCA " * 3] * 2,
+             "reactions": [f"A LONG REACTION TERM OF THE DICTIONARY NUMBER {j} " * 2 for j in range(8)],
+             "outcomes": ["Visited a health care provider", "Hospitalization", "Other serious outcome"]}
+            for k in range(12)]
+    assert len(pw.reports_message("Garcinia cambogia", long)) > 4096       # one message: Telegram would refuse it
+    parts = pw.report_parts("Garcinia cambogia", long)
     assert len(parts) > 1 and all(len(text) <= 4000 for text, _ in parts)
-    assert [n for _, numbers in parts for n in numbers] == [r["report_number"] for r in reports]
+    assert [n for _, numbers in parts for n in numbers] == [r["report_number"] for r in long]   # each once
+    assert parts[-1][0].endswith("… and 2 more.") and "(continued)" in parts[1][0]
+
+    class FirstOnly(Teller):
+        def __call__(self, ingredient_id, text):
+            super().__call__(ingredient_id, text)
+            return len(self.sent) == 1
+
     state = MemoryState()
-    pw.watch_caers(state, Teller(), GARCINIA, [])
-    answers = iter([True, False, False, False])
-    told = pw.watch_caers(state, lambda i, text: next(answers), GARCINIA, reports)
-    assert 0 < told < 12 and len(state.untold_reports("ing-w")) == 12 - told
+    pw.watch_caers(state, Teller(), GARCINIA, [])                           # the first read found none
+    newest_first = sorted(long, key=lambda r: r["created_on"], reverse=True)
+    first = pw.report_parts("Garcinia cambogia", newest_first)[0][1]
+    assert pw.watch_caers(state, FirstOnly(), GARCINIA, long) == len(first)  # the first part told, the rest wait
+    assert {r["report_number"] for r in state.untold_reports("ing-w")} == {r["report_number"] for r in long} - set(first)
+    assert pw.watch_caers(state, Teller(), GARCINIA, long) == len(long) - len(first)
+    assert state.untold_reports("ing-w") == []
 
 
-def test_the_old_reports_a_new_name_finds_are_a_baseline():
+def test_a_name_added_later_makes_its_old_reports_the_baseline_not_news():
     state, tell = MemoryState(), Teller()
-    one, two, three = ({"report_number": f"A-{k}", "created_on": None, "products": [], "reactions": [], "outcomes": []}
-                       for k in range(3))
-    pw.watch_caers(state, tell, GARCINIA, [one])
-    more = {**GARCINIA, "names": [*GARCINIA["names"], "HCA"]}
-    assert pw.watch_caers(state, tell, more, [two, one]) == 0 and tell.sent == []
-    assert pw.watch_caers(state, tell, more, [three, two, one]) == 1        # after it, a new one is news again
+    pw.watch_caers(state, tell, GARCINIA, [])                               # the first read, on TODAY
+    wider = {**GARCINIA, "names": [*GARCINIA["names"], "HCA"]}
+    old = {"report_number": "OLD-1", "created_on": date(2021, 5, 4), "products": ["HCA MAX"], "reactions": [],
+           "outcomes": []}
+    undated = {**old, "report_number": "OLD-2", "created_on": None}
+    fresh = {**old, "report_number": "NEW-1", "created_on": date(2026, 12, 28)}
+    state.day = date(2026, 12, 30)
+    assert pw.watch_caers(state, tell, wider, [fresh, old, undated]) == 1    # only the report filed since
+    assert "NEW-1" in tell.sent[0][1] and "OLD-" not in tell.sent[0][1]
+    assert state.reports[("ing-w", "OLD-1")]["baseline"] and state.reports[("ing-w", "OLD-2")]["baseline"]
+    late = {**old, "report_number": "LATE-1", "created_on": date(2026, 11, 1)}
+    assert pw.watch_caers(state, tell, wider, [late]) == 1                  # the same names: a report found late is news
+
+
+def test_pubmeds_error_inside_a_normal_answer_is_a_failed_read_not_nothing_found():
+    for answer in ({"esearchresult": {"ERROR": "Search Backend failed"}}, {"esearchresult": {}}, {}, None,
+                   {"error": "API rate limit exceeded"}):
+        with pytest.raises(ValueError):
+            pw.read_rival(lambda url, params, a=answer: a, ["caffeine"])
+        with pytest.raises(ValueError):
+            pw.read_livertox(lambda url, params, a=answer: a, ["Garcinia cambogia"])
+    assert pw.read_rival(lambda url, params: {"esearchresult": {"idlist": []}}, ["caffeine"]) == []
+    s, state = lane_store(), MemoryState()
+    state.beside = {"ing-w": [{"id": "rv-1", "names": ["caffeine"], "first": True}]}
+    api = OpenFda(lambda p: (404, None), None, sleep=lambda x: None, clock=lambda: 0.0)
+    words, ok = pw.run(s, state, live(s), get=lambda url, params: {"esearchresult": {"ERROR": "down"}}, api=api,
+                       today=TODAY)
+    assert ok and "2 reads to try again" in words
+    assert state.beside["ing-w"][0]["first"]                               # its first read is still to come
 
 
 # ───────────────────────────── a rival ingredient's reviews ─────────────────────────────
@@ -372,8 +428,7 @@ def test_only_the_watch_lane_is_read_and_only_its_subscriber_is_told():
 
     api = OpenFda(lambda p: (200, CAERS_PAGE | {"meta": {"results": {"total": 3}}}), None, sleep=lambda x: None,
                   clock=lambda: 0.0)
-    notifier = Notifier(s, s.settings())                               # a dry run: no token
-    words, ok = pw.run(s, state, notifier, get=get, api=api, today=TODAY)
+    words, ok = pw.run(s, state, live(s), get=get, api=api, today=TODAY)
     assert ok and words == "1 product watch ingredient read, 1 reference update told, 0 FDA reports told"
     assert all("lornoxicam" not in term for term in searched)          # pharmacovigilance's ingredient is not read
     rows = s.notification

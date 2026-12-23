@@ -750,32 +750,6 @@ def test_a_paper_that_also_names_a_pharmacovigilance_ingredient_reaches_only_the
     assert row["person_id"] == "p4" and row["summary"].startswith("<b>PHAROS</b> · product watch · new study")
 
 
-def test_a_watch_message_one_person_missed_is_sent_to_that_person_only(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token-not-real")
-    s, _, _ = store_with_watch_lane()
-    s.person["p5"] = {"id": "p5", "full_name": "Second", "telegram_chat_id": 555, "role": "admin", "active": True}
-    s.subscription.append({"person_id": "p5", "kind": "ingredient", "ingredient_id": "ing-w"})
-
-    class Flaky(RecordingTelegram):
-        refuse = {555}
-
-        def send_message(self, chat_id: int, text: str) -> int:
-            from collectors.alerts import TelegramError
-            if chat_id in self.refuse:
-                raise TelegramError("sendMessage: Bad Gateway")
-            return super().send_message(chat_id, text)
-
-    tg = Flaky()
-    live = Notifier(s, {**s.settings(), "telegram_dry_run": False}, telegram=tg)
-    assert live.watch_message("ing-w", "an update") == 1
-    tg.refuse = set()
-    assert live.retry_refused_alerts() == 1 and tg.messages[-1] == (555, "an update")
-    assert live.retry_refused_alerts() == 0
-    tg.refuse = {444, 555}
-    assert live.watch_message("ing-w", "nobody got it") == 0
-    assert live.retry_refused_alerts() == 0                                       # its reader sends it again
-
-
 def test_a_watch_lane_paper_in_history_is_never_told():
     s, _, paper = store_with_watch_lane()
     s.issue[paper]["is_backfill"] = True                 # a search's first look-back of 12 months
@@ -786,9 +760,12 @@ def test_a_watch_lane_paper_in_history_is_never_told():
 def test_a_readers_message_goes_to_the_named_subscribers_and_says_whether_it_arrived(monkeypatch):
     s, _, _ = store_with_watch_lane()
     dry = Notifier(s, s.settings(), telegram=ExplodingTelegram())
-    assert dry.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 1       # a dry run counts
+    # A dry run writes its row and reaches nobody: counted as told, the news would never be sent for real.
+    assert dry.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 0
     assert [(r["person_id"], r["issue_id"], r["dry_run"]) for r in s.notification] == [("p4", None, True)]
-    assert dry.watch_message("ing-1", "x") == 2                                   # p1 by name, p2 by "every"
+    assert dry.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 0 and len(s.notification) == 1   # once
+    assert dry.watch_message("ing-1", "x") == 0
+    assert [r["person_id"] for r in s.notification[1:]] == ["p1", "p2"]           # p1 by name, p2 by "every"
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token-not-real")
 
     class Refusing(RecordingTelegram):
@@ -799,3 +776,12 @@ def test_a_readers_message_goes_to_the_named_subscribers_and_says_whether_it_arr
     live = Notifier(s, {**s.settings(), "telegram_dry_run": False}, telegram=Refusing())
     assert live.watch_message("ing-w", "y") == 0                                  # refused: the caller tries again
     assert s.notification[-1]["error"]
+    # Once the dry run is over the same message is sent for real.
+    tg = RecordingTelegram()
+    real = Notifier(s, {**s.settings(), "telegram_dry_run": False}, telegram=tg)
+    assert real.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 1 and len(tg.messages) == 1
+    assert real.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 1 and len(tg.messages) == 1   # she has it
+    # The message Telegram refused above is sent again to who never got it, and only once.
+    assert real.retry_refused_watch() == 1 and tg.messages[-1][1] == "y"
+    assert real.retry_refused_watch() == 0 and len(tg.messages) == 2
+

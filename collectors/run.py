@@ -285,6 +285,12 @@ class Runner:
         if (result.created or result.alert) and not is_backfill and not dm.class_only and dm.has_high \
                 and (not paper or watched):
             stats.alerts.append(result.issue_id)
+            # Sent now, the notice being committed: an alert kept for the end of the source was lost when the
+            # run was cancelled or killed before it (the retry only knows the alerts Telegram refused).
+            try:
+                self.notifier.issue_alert(result.issue_id)
+            except Exception:  # noqa: BLE001 - an alert failure never fails the run
+                log.warning("alert for %s failed: %s", result.issue_id, traceback.format_exc())
 
     def _country(self, regulator_id: str) -> str | None:
         if regulator_id not in self._countries:
@@ -332,8 +338,10 @@ class Runner:
                 log.warning("%s: %s", src.id, gap)
                 self.notifier.health_alert(src.id, "gap", gap)
             # The first normal run of a source is its seed (never alerts) until one run has completed:
-            # a first run cut short by the time budget keeps seeding on the next run.
-            seed = not self.backfill and (not known or prev.get("last_ok_at") is None)
+            # a first run cut short by the time budget keeps seeding on the next run. A source that has
+            # completed a run and held nothing so far (a mailbox waiting for its first newsletter) is past
+            # its seed: its first notice is news (an old one is history by its date, in process_item).
+            seed = not self.backfill and prev.get("last_ok_at") is None
             fresh: list[Item] = []
             ids: set[str] = set()
             aliases = getattr(module, "aliases", lambda _: [])   # a paper stored under its PMC id
@@ -426,11 +434,6 @@ class Runner:
                 sr_id, http_status=self.ctx.first_status, items_seen=stats.seen,
                 items_new=stats.new, items_matched=stats.matched, error=stats.error,
                 duration_ms=int((time.monotonic() - t0) * 1000))
-        for issue_id in stats.alerts:
-            try:
-                self.notifier.issue_alert(issue_id)
-            except Exception:  # noqa: BLE001 - an alert failure never fails the run
-                log.warning("alert for %s failed: %s", issue_id, traceback.format_exc())
         self.summary.add(src.id, seen=stats.seen, new=stats.new, matched=stats.matched,
                          error=stats.error if stats.error and not stats.error.startswith(NOT_CONFIGURED)
                          else None)

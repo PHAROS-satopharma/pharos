@@ -656,16 +656,21 @@ class MemoryStore:
                        if n.get("error") and not n.get("tg_message_id") and n["person_id"]
                        and (n["person_id"], n["issue_id"]) not in got})
 
-    def refused_watch_messages(self, since: datetime) -> list[dict]:
+    def refused_watch(self, since: datetime) -> list[dict]:
         rows = [n for n in self.notification
-                if n["kind"] == "immediate" and not n["issue_id"] and n["person_id"] and not n.get("dry_run")]
-        reached = {n["summary"] for n in rows if n.get("tg_message_id") and n["sent_at"] >= since}
+                if n["kind"] == "immediate" and not n.get("issue_id") and n.get("person_id") and n.get("summary")
+                and not n.get("dry_run")]
         got = {(n["person_id"], n["summary"]) for n in rows if not n.get("error") or n.get("tg_message_id")}
-        owed = dict.fromkeys((n["person_id"], n["summary"]) for n in sorted(rows, key=lambda n: n["sent_at"])
-                             if n["summary"] in reached and (n["person_id"], n["summary"]) not in got)
-        return [{"person_id": p, "telegram_chat_id": self.person[p]["telegram_chat_id"], "summary": text}
-                for p, text in owed
-                if self.person[p].get("active", True) and self.person[p].get("telegram_chat_id")]
+        first: dict[tuple, datetime] = {}
+        for n in rows:
+            key = (n["person_id"], n["summary"])
+            first[key] = min(first.get(key, n["sent_at"]), n["sent_at"])
+        out = []
+        for (person, summary), at in first.items():
+            p = self.person.get(person) or {}
+            if at >= since and (person, summary) not in got and p.get("active", True) and p.get("telegram_chat_id"):
+                out.append({"person_id": person, "telegram_chat_id": p["telegram_chat_id"], "summary": summary})
+        return out
 
     def refused_alerts(self, since: datetime) -> dict[str, set[str]]:
         rows = [n for n in self.notification

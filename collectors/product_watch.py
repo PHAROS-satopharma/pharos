@@ -44,7 +44,7 @@ import xml.etree.ElementTree as ET  # the answer of NCBI's own E-utilities, neve
 from datetime import date, timedelta
 from typing import Any, Callable
 
-from collectors.alerts import BRAND, Notifier, esc, esc_cut, fmt_date
+from collectors.alerts import BRAND, MAX_MESSAGE_CHARS, Notifier, esc, esc_cut, fmt_date
 from collectors.faers import OpenFda, OpenFdaError, _quoted
 
 log = logging.getLogger("collectors.product_watch")
@@ -78,6 +78,16 @@ Get = Callable[[str, dict], Any]          # (address, parameters) -> the decoded
 def _phrase(name: str) -> str:
     """A name as a PubMed phrase: nothing in it can close the quotes or open a field."""
     return " ".join(name.replace('"', " ").replace("[", " ").replace("]", " ").split())
+
+
+def found_ids(answer: Any) -> list[str]:
+    """The record numbers of an esearch answer. PubMed can answer HTTP 200 with its error inside the JSON
+    (``esearchresult.ERROR``) and no list: that is a failed read, never "nothing found" (a rival ingredient's
+    first read would be spent on it, and its whole year of reviews would arrive as new the week after)."""
+    result = (answer or {}).get("esearchresult") if isinstance(answer, dict) else None
+    if not isinstance(result, dict) or result.get("ERROR") or not isinstance(result.get("idlist"), list):
+        raise ValueError("PubMed's search gave an error, not a list")
+    return [str(i) for i in result["idlist"]]
 
 
 def livertox_term(name: str) -> str:
@@ -123,7 +133,7 @@ def read_livertox(get: Get, names: list[str]) -> list[dict]:
     for name in names[:MAX_NAMES]:
         answer = get(f"{EUTILS}/esearch.fcgi", {"db": "pubmed", "term": livertox_term(name), "retmode": "json",
                                                  **common})
-        ids = [str(i) for i in (((answer or {}).get("esearchresult") or {}).get("idlist") or [])][:20]
+        ids = found_ids(answer)[:20]
         if not ids:
             continue
         xml_text = get(f"{EUTILS}/efetch.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml", **common})
@@ -249,7 +259,7 @@ def read_rival(get: Get, names: list[str]) -> list[dict]:
     answer = get(f"{EUTILS}/esearch.fcgi", {"db": "pubmed", "term": rival_term(names), "retmode": "json",
                                              "retmax": str(RIVAL_MAX), "sort": "pub_date", "datetype": "edat",
                                              "reldate": str(RIVAL_DAYS), **common})
-    ids = [str(i) for i in (((answer or {}).get("esearchresult") or {}).get("idlist") or [])][:RIVAL_MAX]
+    ids = found_ids(answer)[:RIVAL_MAX]
     if not ids:
         return []
     return parse_papers(get(f"{EUTILS}/efetch.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml", **common}))
@@ -273,32 +283,58 @@ def _sentence(words: list[str], limit: int) -> str:
     return listed + (f", and {len(words) - limit} more" if len(words) > limit else "")
 
 
-def reports_messages(ingredient: str, reports: list[dict]) -> list[tuple[str, list[str]]]:
-    """The message, in parts Telegram takes, split between reports; each part with the numbers it tells. The
-    reports only counted (over ``MAX_LISTED``) are told by the last part."""
-    n = len(reports)
-    header = "\n".join([
+def _report_head(ingredient: str, n: int, more: bool = False) -> list[str]:
+    if more:
+        return [f"<b>{BRAND}</b> · product watch · FDA supplement reports (continued)", f"<b>{esc(ingredient)}</b>"]
+    return [
         f"<b>{BRAND}</b> · product watch · FDA supplement reports",
         f"<b>{esc(ingredient)}</b>",
         f"{n} new adverse event report{'' if n == 1 else 's'} to the FDA name{'s' if n == 1 else ''} it "
         "(food and supplements, CAERS). A report is a suspicion somebody filed, not a proven effect.",
-    ])
-    entries: list[tuple[str | None, str]] = []
+    ]
+
+
+def _report_lines(r: dict) -> list[str]:
+    head = " · ".join(x for x in (esc(r["report_number"]), esc(fmt_date(r["created_on"])) if r["created_on"] else "",
+                                   esc_cut(_sentence(r["outcomes"], 3), 200)) if x)
+    lines = ["", f"• {head}"]
+    if r["products"]:
+        lines.append(f"  {esc_cut(_sentence(r['products'], 2), 300)}")
+    if r["reactions"]:
+        lines.append(f"  {esc_cut(_sentence(r['reactions'], 8), 500)}")
+    lines.append(f'  <a href="{html.escape(report_link(r["report_number"]), quote=True)}">Open the report</a>')
+    return lines
+
+
+def report_parts(ingredient: str, reports: list[dict]) -> list[tuple[str, list[str]]]:
+    """The message about the new reports, split on report boundaries so that no part passes Telegram's limit
+    (ten reports with long lists of products and reactions do): each part with the report numbers it carries.
+    The reports past ``MAX_LISTED`` are a count in the last part, and are told with it."""
+    n = len(reports)
+    parts: list[tuple[str, list[str]]] = []
+    lines, numbers = _report_head(ingredient, n), []
     for r in reports[:MAX_LISTED]:
-        head = " · ".join(x for x in (esc(r["report_number"]), esc(fmt_date(r["created_on"])) if r["created_on"] else "",
-                                       esc_cut(_sentence(r["outcomes"], 3), 200)) if x)
-        lines = [f"• {head}"]
-        if r["products"]:
-            lines.append(f"  {esc_cut(_sentence(r['products'], 2), 300)}")
-        if r["reactions"]:
-            lines.append(f"  {esc_cut(_sentence(r['reactions'], 8), 500)}")
-        lines.append(f'  <a href="{html.escape(report_link(r["report_number"]), quote=True)}">Open the report</a>')
-        entries.append((r["report_number"], ("\n" if entries else "") + "\n".join(lines)))
+        entry = _report_lines(r)
+        if numbers and len("\n".join(lines + entry)) > MAX_MESSAGE_CHARS:
+            parts.append(("\n".join(lines), numbers))
+            lines, numbers = _report_head(ingredient, n, more=True), []
+        lines += entry
+        numbers.append(r["report_number"])
     if n > MAX_LISTED:
-        entries.append((None, f"\n… and {n - MAX_LISTED} more."))
-    parts = Notifier.digest_parts(header, entries, 0)
-    parts[-1][1].extend(r["report_number"] for r in reports[MAX_LISTED:])
+        lines += ["", f"… and {n - MAX_LISTED} more."]
+        numbers += [r["report_number"] for r in reports[MAX_LISTED:]]
+    parts.append(("\n".join(lines), numbers))
     return parts
+
+
+def reports_message(ingredient: str, reports: list[dict]) -> str:
+    """The whole message in one text (short lists; ``report_parts`` is what a run sends)."""
+    lines = _report_head(ingredient, len(reports))
+    for r in reports[:MAX_LISTED]:
+        lines += _report_lines(r)
+    if len(reports) > MAX_LISTED:
+        lines += ["", f"… and {len(reports) - MAX_LISTED} more."]
+    return "\n".join(lines)
 
 
 # ───────────────────────────── the lane's tables ─────────────────────────────
@@ -309,11 +345,15 @@ class State:
     def __init__(self, db: Any) -> None:
         self.db = db
 
-    def searched(self, ingredient: str, reader: str) -> list[str] | None:
-        """The names of the reader's last read for the ingredient; None before its first."""
-        row = self.db.fetchone("select names from watch_search where ingredient_id = %(i)s::uuid and reader = %(r)s",
-                               {"i": ingredient, "r": reader})
-        return list(row["names"]) if row else None
+    def searched(self, ingredient: str, reader: str) -> bool:
+        return self.db.fetchone("select 1 as x from watch_search where ingredient_id = %(i)s::uuid and reader = %(r)s",
+                                {"i": ingredient, "r": reader}) is not None
+
+    def last_search(self, ingredient: str, reader: str) -> dict | None:
+        """The reader's last read for the ingredient: ``{"names", "searched_at"}``; None before its first."""
+        return self.db.fetchone(
+            "select names, searched_at from watch_search where ingredient_id = %(i)s::uuid and reader = %(r)s",
+            {"i": ingredient, "r": reader})
 
     def mark_searched(self, ingredient: str, reader: str, names: list[str], found: int) -> None:
         self.db.execute(
@@ -419,22 +459,36 @@ def watch_livertox(state: Any, tell: Callable[[str, str], bool], ingredient: dic
     return told
 
 
+def _day(value: Any) -> date | None:
+    return value.date() if hasattr(value, "date") else value
+
+
 def watch_caers(state: Any, tell: Callable[[str, str], bool], ingredient: dict, reports: list[dict]) -> int:
-    """Keep the reports read and tell the new ones; how many reports were told. The first read, and the first with
-    a name added, is a baseline: what it finds is years of old reports."""
-    before = state.searched(ingredient["id"], "caers")
-    first = before is None or not set(ingredient["names"][:MAX_NAMES]) <= set(before[:MAX_NAMES])
+    """Keep the reports read and tell the new ones; how many reports were told. The first read is the baseline.
+    So are, after a name was added to the ingredient, the reports that name finds from before the last read:
+    they are old reports found late, not news."""
+    last = state.last_search(ingredient["id"], "caers")
     known = state.known_reports(ingredient["id"])
-    state.add_reports(ingredient["id"], [r for r in reports if r["report_number"] not in known], baseline=first)
+    new = [r for r in reports if r["report_number"] not in known]
+    old: list[dict] = []
+    if last is None:
+        old, new = new, []
+    else:
+        added = {n.lower() for n in ingredient["names"]} - {n.lower() for n in last.get("names") or []}
+        since = _day(last.get("searched_at"))
+        if added and since is not None:
+            old = [r for r in new if r["created_on"] is None or r["created_on"] < since]
+            new = [r for r in new if r not in old]
+    state.add_reports(ingredient["id"], old, baseline=True)
+    state.add_reports(ingredient["id"], new, baseline=False)
     state.mark_searched(ingredient["id"], "caers", ingredient["names"], len(reports))
     waiting = state.untold_reports(ingredient["id"])       # the new ones, and any a refused message left
-    if not waiting:
-        return 0
     told = 0
-    for text, numbers in reports_messages(ingredient["inn_en"], waiting):
-        if tell(ingredient["id"], text):
-            state.reports_told(ingredient["id"], numbers)
-            told += len(numbers)
+    for text, numbers in (report_parts(ingredient["inn_en"], waiting) if waiting else []):
+        if not tell(ingredient["id"], text):
+            break                                          # this part and the ones after it wait for the next run
+        state.reports_told(ingredient["id"], numbers)
+        told += len(numbers)
     return told
 
 

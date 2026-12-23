@@ -67,15 +67,14 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-24.04
-    # The sum of what the steps may take, so a busy run is never cancelled in the middle of a pack (the last step, 20):
-    # 4h: setup 3, collect 28 and its end, cases 20, quality drafts 10, product watch drafts 10, pack 20: 100.
-    # daily and literature: the drug classes, collect, check of the past 15, coding 15, full text 15, pack 20: 130.
-    # by hand ("all"): a collection of 108 and every step above: 240.
-    timeout-minutes: ${{ (github.event.client_payload.schedule == 'weekly') && 90 || (github.event_name == 'workflow_dispatch' && 240 || ((github.event.schedule == '31 2 * * *' || github.event.schedule == '41 10,18,22 * * *' || github.event.client_payload.schedule == 'daily' || github.event.client_payload.schedule == 'literature') && 130 || 100)) }}
+    # daily and literature: 80, for the drug classes before the collection and the check of the past after it;
+    # the four-hourly run: 95, the sum of its steps' own limits (setup 3, collection 28 and its end, cases 20,
+    # quality drafts 10, product watch drafts 10, a pack asked for on Reports 20), so no late step is cut by the job
+    timeout-minutes: ${{ (github.event.client_payload.schedule == 'weekly') && 90 || (github.event_name == 'workflow_dispatch' && 120 || ((github.event.schedule == '31 2 * * *' || github.event.schedule == '41 10,18,22 * * *' || github.event.client_payload.schedule == 'daily' || github.event.client_payload.schedule == 'literature') && 80 || 95)) }}
     env:
       # The collectors stop starting new notices and sources this many minutes in, so the run ends
       # cleanly (screening log, alerts, digest) instead of being killed by the timeout above.
-      # Setup takes about 3 minutes; the steps after the collection need the rest of timeout-minutes.
+      # Setup takes about 3 minutes; keep this about 10 below timeout-minutes.
       PHAROS_TIME_BUDGET_MIN: ${{ (github.event.client_payload.schedule == 'weekly') && 78 || (github.event_name == 'workflow_dispatch' && 108 || 28) }}
       GIT_SHA: ${{ github.sha }}
     steps:
