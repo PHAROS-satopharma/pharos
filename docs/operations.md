@@ -13,7 +13,7 @@ marked Cairo. Cairo is UTC+2 in winter and UTC+3 in summer.
 | `collect.yml`, schedule **literature** | 10:41, 18:41 and 22:41 | The daily run's drug classes, NCBI literature (the enabled sources of kind literature) and up to 15 minutes of the check of the past again, so a new ingredient is ready within hours rather than after the night (owner, 6 Nov 2026); a few minutes when nothing is waiting |
 | `label-watch.yml` | Monday 03:23 | SPC / label watch: one job per label source, all at once, each with 330 minutes (13 Nov 2026) |
 | `collect.yml`, schedule **monthly** | the 1st, 01:41 | Monthly sources |
-| `trials.yml` | Wednesday 04:11 | Clinical trials of the watched ingredients from ClinicalTrials.gov (`collectors/trials.py`); only new or updated studies are fetched. Then the product watch lane's own readers (`collectors/product_watch.py`): LiverTox and the FDA's food and supplement reports, seconds a week |
+| `trials.yml` | Wednesday 04:11 | Clinical trials of the watched ingredients from ClinicalTrials.gov (`collectors/trials.py`); only new or updated studies are fetched. Then the product watch lane's own readers (`collectors/product_watch.py`): LiverTox, the FDA's food and supplement reports and the reviews of the rival ingredients, seconds a week. The posts drafted from those reviews go out with the next 4-hourly collection (`collectors/watch_drafts.py`) |
 | `report.yml` | Sunday, 05:00 Cairo | Weekly report (XLSX + PDF) for the week that has just ended, Sunday to Saturday |
 | `report.yml` | Every day, 07:00 Cairo | Daily report (XLSX + PDF) of the day before, Cairo midnight to midnight |
 | `db-backup.yml`, backup | nightly 00:13 | `pg_dump` → gzip → age → R2 `backups/<date>.sql.gz.age` (plain `.sql.gz` with a warning while `BACKUP_AGE_RECIPIENT` is unset) |
@@ -1343,6 +1343,49 @@ ingredient before it, and the default) or `watch`.
   - The first read of each is its baseline and is told to nobody. A message Telegram refused, or one nobody was
     subscribed to receive, is told by the next run. The log prints counts only; a run in which every read failed
     ends red.
+- **Rival ingredients and drafted posts** (migration 0118; the owner, 23 December 2026: the product's posts are
+  made from what research says about the ingredients other products of its kind carry and it does not, each with
+  its reference and its link).
+  - *A rival ingredient* (`watch_rival`) stands beside a watch ingredient: caffeine, green coffee, green tea,
+    Gymnema, glucomannan, conjugated linoleic acid, chitosan, L-carnitine, raspberry ketones and Coleus forskohlii
+    beside Garcinia cambogia, from the owner's study of the market. It is **not** an ingredient of the watchlist:
+    no authority, label, trial or general literature search is read for it, and it reaches no screen, report or
+    pharmacovigilance message. A database trigger refuses one beside a pharmacovigilance ingredient.
+  - *Its reader* is a third reader of `collectors/product_watch.py`: PubMed's reviews, systematic reviews and
+    meta-analyses whose title names the rival and whose abstract speaks of unwanted effects, entered in the last
+    400 days. Each is kept once in `watch_paper` with its abstract; the authors are not kept. A rival's first read
+    is its baseline but for its newest five reviews, which are drafted so that there is something to start from.
+    On 23 December 2026 that search found 41 reviews of caffeine, 74 of chitosan (most about it as a material,
+    which the draft step sets aside), and 0 to 4 for each of the others.
+  - *The draft* (`collectors/watch_drafts.py`, the *Product watch drafts* step of the 4-hourly collection). The
+    reader (the model the case reports use) is given the PubMed record alone and answers whether the review is
+    worth a post, what it found in Egyptian Arabic, what to check in the full paper first, and the post's two or
+    three opening lines. It is worth a post only when the review itself reports an unwanted effect in people who
+    swallowed the ingredient, said with the conditions the review gives.
+  - *The post* is a post that sells, put together by the collector, never by the reader: the product's opening
+    (how hard it is to choose and to find an answer one can trust), the reader's one or two sentences on what the
+    review found, the product's own line ("<the product> خالي من <the rival>."), the proof (the reference with its
+    PubMed link), who asks the doctor first, the price and how to order, and the product's fixed last line
+    (`watch_product`). So a post never leaves without its reference, and never carries a claim about the product
+    that nobody approved. The reader is told never to address the buyer's health, never to say who anything suits,
+    and never to recommend: the product is not offered to a person because of a health problem, since a person with
+    one asks the doctor first.
+  - *The price* in `watch_product.offer_ar` is the store's own, read there on 23 December 2026. A change of price
+    is a migration that changes that line, before the next draft is approved.
+  - *The words a post never carries* (`watch_product.never`, the product's own advertising rules): a medicine or a
+    treatment, a promised result, "safe" in any form (which is why the product is never called safer than
+    anything: it is said to be free of the rival, which is a fact), the buyer's weight or body. A post carrying
+    one is asked for once more, naming the words, and then withheld: the reading is still sent, and says which
+    words stopped the post.
+  - *Telegram.* A draft worth a post goes to the people subscribed to the watch ingredient by name and to nobody
+    else, in two messages: the reading, then the post alone, ready to copy. At most five drafts a run. A review
+    not worth a post is kept and told to nobody. A message Telegram refused is sent by the next run without asking
+    the reader again; a reader that cannot be reached is tried three times. A run takes no new review after six
+    minutes and one request waits two minutes at most, so the step ends inside its ten minutes and never turns a
+    collection red; what is left is drafted by the next run.
+  - **Nothing is published from PHAROS.** A draft is a message; a person checks it against the paper and decides.
+  - *Adding or changing* a rival ingredient, the product's fixed line or a refused word is a migration, like the
+    lane itself.
 - **Not read.** The fact sheets of the NIH Office of Dietary Supplements: its website refuses every automated
   reader with a bot check (23 December 2026), which is never bypassed.
 - **Adding or moving an ingredient.** The lane is set by a migration, never on a screen, so nobody puts an

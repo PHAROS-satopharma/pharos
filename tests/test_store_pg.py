@@ -1029,3 +1029,73 @@ def test_the_lane_readers_tables_keep_a_baseline_and_what_was_told(store, tag):
     assert waiting[0]["reactions"] == ["NAUSEA"] and waiting[0]["created_on"] == date(2027, 1, 9)
     state.reports_told(watch, [new["report_number"]])
     assert [r["report_number"] for r in state.untold_reports(watch)] == [late["report_number"]]
+
+
+def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, tag):
+    """0118, the real SQL of both State classes: the rivals beside a watch ingredient, their reviews, the draft."""
+    from collectors.product_watch import State as Reader
+    from collectors.watch_drafts import MAX_ATTEMPTS
+    from collectors.watch_drafts import State as Drafts
+
+    watch = _watch_ingredient(store, tag)
+    pv = _ingredient(store, tag)
+    add = "insert into watch_rival (ingredient_id, name_en, name_ar, names) values (%(i)s, %(n)s, %(a)s, %(names)s)"
+    with pytest.raises(Exception, match="must be in the watch lane"):       # never beside a pharmacovigilance one
+        store.db.execute(add, {"i": pv, "n": f"caff-{tag}", "a": "الكافيين", "names": ["caffeine"]})
+    store.db.execute(add, {"i": watch, "n": f"caff-{tag}", "a": "الكافيين", "names": ["caffeine", "coffee"]})
+    reader, drafts = Reader(store.db), Drafts(store.db)
+    (rival,) = reader.rivals(watch)
+    assert rival["names"] == ["caffeine", "coffee"] and rival["first"] is True
+    assert reader.rivals(pv) == []
+
+    paper = {"title": "A review", "journal": "J Test", "published_on": date(2026, 9, 1),
+             "kinds": ["Systematic Review"], "abstract": "BACKGROUND: x", "url": "https://pubmed.ncbi.nlm.nih.gov/1/"}
+    reader.add_paper(rival["id"], {**paper, "pmid": "101"}, baseline=False)
+    reader.add_paper(rival["id"], {**paper, "pmid": "102"}, baseline=False)
+    reader.add_paper(rival["id"], {**paper, "pmid": "103"}, baseline=True)
+    reader.add_paper(rival["id"], {**paper, "pmid": "103", "title": "again"}, baseline=False)   # kept once
+    reader.rival_read(rival["id"])
+    assert reader.known_papers(rival["id"]) == {"101", "102", "103"}
+    assert reader.rivals(watch)[0]["first"] is False
+    assert [k for k in drafts.waiting() if k[0] == rival["id"]] == [(rival["id"], "101"), (rival["id"], "102")]
+
+    row = drafts.claim(rival["id"], "101")
+    assert (row["title"], row["published_on"], row["kinds"], row["attempts"]) == (
+        "A review", date(2026, 9, 1), ["Systematic Review"], 1)
+    assert row["name_ar"] == "الكافيين" and row["product_ar"] is None       # no product is set beside it yet
+    assert drafts.claim(rival["id"], "101") is None                         # taken: never claimed twice
+    assert drafts.claim(rival["id"], "103") is None                         # the baseline is never drafted
+    store.db.execute(
+        """insert into watch_product (ingredient_id, opening_ar, name_ar, free_of_ar, care_ar, offer_ar, closing_ar,
+                                      never)
+           values (%(i)s, 'محتارين؟', 'سليمو', 'خالي من', null, 'السعر واللينك', 'السطر الثابت', %(n)s)""",
+        {"i": watch, "n": ["آمن", "علاج*"]})
+    drafts.save(rival["id"], "101", status="waiting", error="The reader could not be reached. Try again.")
+    row = drafts.claim(rival["id"], "101")
+    assert row["attempts"] == 2
+    assert (row["product_ar"], row["free_of_ar"], row["closing_ar"], row["never"]) == (
+        "سليمو", "خالي من", "السطر الثابت", ["آمن", "علاج*"])
+    assert (row["opening_ar"], row["care_ar"], row["offer_ar"]) == ("محتارين؟", None, "السعر واللينك")
+    fields = {"verdict": "post", "summary_ar": "الخلاصة", "reason_ar": "السبب", "to_check_ar": "يتراجع",
+              "post_ar": "سطر"}
+    drafts.save(rival["id"], "101", status="ready", fields=fields, post="البوست كله", model="claude-opus-5-5")
+    drafts.claim(rival["id"], "102")
+    drafts.save(rival["id"], "102", status="ready", fields={"verdict": "nothing", "summary_ar": "لا", "reason_ar": "لا"})
+
+    def untold() -> list[dict]:
+        return [r for r in drafts.untold() if r["rival_id"] == rival["id"]]
+
+    (owed,) = untold()                                                      # the one not worth a post is told to nobody
+    assert (owed["pmid"], owed["post_ar"], owed["summary_ar"], owed["ingredient_id"]) == (
+        "101", "البوست كله", "الخلاصة", watch)
+    assert (owed["beside"], owed["name_en"], owed["told_at"]) == (f"watchberry-{tag}", f"caff-{tag}", None)
+    drafts.told(rival["id"], "101", "reading")
+    (owed,) = untold()                                                      # its post is still owed
+    assert owed["told_at"] is not None and owed["post_told_at"] is None
+    drafts.told(rival["id"], "101", "post")
+    assert untold() == []
+
+    store.db.execute("update watch_paper set status = 'waiting', attempts = %(n)s where rival_id = %(r)s::uuid and pmid = '102'",
+                     {"n": MAX_ATTEMPTS, "r": rival["id"]})
+    assert drafts.claim(rival["id"], "102") is None                         # the attempts are spent
+    assert (rival["id"], "102") not in drafts.waiting()
