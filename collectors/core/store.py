@@ -374,9 +374,16 @@ class Store:
         return out
 
     def ingredients_without_spc(self) -> list[str]:
+        """The pharmacovigilance ingredients still owed their first label look-up: no product found, and a working
+        label source that has not been asked for them (spc_listing, 0091). After that the weekly watch asks."""
         rows = self.db.fetchall(
             """select i.id from ingredient i
-                where i.active and not exists (select 1 from spc_product p where p.ingredient_id = i.id)""")
+                where i.active and i.lane <> 'watch'
+                  and not exists (select 1 from spc_product p where p.ingredient_id = i.id)
+                  and exists (select 1 from source s
+                               where s.kind = 'spc' and s.enabled and s.health in ('unknown', 'ok')
+                                 and not exists (select 1 from spc_listing l
+                                                  where l.source_id = s.id and l.ingredient_id = i.id))""")
         return [str(r["id"]) for r in rows]
 
     def mah_names(self, ingredient_ids: Iterable[str]) -> list[str]:
@@ -498,7 +505,8 @@ class Store:
         row["ingredients"] = row.get("ingredients") or []
         # every ingredient it names is in the product watch lane (0117): never pharmacovigilance's notice
         lanes = self.db.fetchall(
-            "select lane from ingredient where id = any(%(ids)s::uuid[])", {"ids": row["ingredient_ids"]})
+            "select id, lane from ingredient where id = any(%(ids)s::uuid[])", {"ids": row["ingredient_ids"]})
+        row["watch_ids"] = [str(r["id"]) for r in lanes if r["lane"] == "watch"]
         row["watch_only"] = bool(lanes) and all(r["lane"] == "watch" for r in lanes)
         return row
 

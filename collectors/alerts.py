@@ -162,7 +162,7 @@ class Notifier:
         ingredients = ", ".join(issue.get("ingredients") or []) or "watched ingredient"
         doc_type = DOC_TYPE_LABEL.get(issue.get("doc_type") or "other", "Notice")
         what = "new notice"
-        if issue.get("watch_only"):       # the product watch lane (0117): said so, and a paper is a study
+        if issue.get("watch_only") or is_paper(issue):    # the product watch lane (0117): a paper is a study
             what = "product watch · " + ("new study" if is_paper(issue) else "new notice")
         return "\n".join([
             f"<b>{BRAND}</b> · {what}",
@@ -210,13 +210,15 @@ class Notifier:
         """Immediate message for an ingredient-specific new issue (to ``only`` these people, when
         given). Returns messages written. A paper is never sent: it is read in the app and the report. The one
         exception is a paper of the product watch lane (0117), whose people ask to hear of every new study:
-        it goes to who subscribed to its ingredient by name, and to nobody else."""
+        it goes to who subscribed to its ingredient by name, and to nobody else, also when the paper names a
+        pharmacovigilance ingredient too."""
         issue = self.store.issue_for_alert(issue_id)
         if not issue or issue.get("class_only") or issue.get("is_backfill"):
             return 0
-        if is_paper(issue) and not issue.get("watch_only"):
+        about = (issue.get("watch_ids") if is_paper(issue) else issue.get("ingredient_ids")) or []
+        if is_paper(issue) and not about:
             return 0
-        people = self.store.subscribers("ingredient", issue.get("ingredient_ids") or [])
+        people = self.store.subscribers("ingredient", about)
         if not people:
             return 0
         text = self.issue_message(issue)

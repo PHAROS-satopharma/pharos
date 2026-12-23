@@ -1034,6 +1034,16 @@ def test_the_lane_readers_tables_keep_a_baseline_and_what_was_told(store, tag):
     assert [r["report_number"] for r in state.untold_reports(watch)] == [late["report_number"]]
 
 
+def test_the_first_label_look_up_is_owed_once_and_never_to_the_watch_lane(store, tag):
+    pv, watch = _ingredient(store, tag), _watch_ingredient(store, tag)
+    store.db.execute("update source set enabled = true, health = 'ok' where id = (select min(id) from source where kind = 'spc')")
+    owed = {str(i) for i in store.ingredients_without_spc()}
+    assert pv in owed and watch not in owed
+    store.db.execute("""insert into spc_listing (source_id, ingredient_id, products, complete)
+                        select id, %(i)s::uuid, 0, true from source where kind = 'spc'""", {"i": pv})
+    assert pv not in {str(i) for i in store.ingredients_without_spc()}
+
+
 def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, tag):
     """0118, the real SQL of both State classes: the rivals beside a watch ingredient, their reviews, the draft."""
     from collectors.product_watch import State as Reader
@@ -1059,7 +1069,7 @@ def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, ta
     reader.add_paper(rival["id"], {**paper, "pmid": "103", "title": "again"}, baseline=False)   # kept once
     reader.rival_read(rival["id"])
     assert reader.known_papers(rival["id"]) == {"101", "102", "103"}
-    assert reader.rivals(watch)[0]["first"] is False
+    assert reader.rivals(watch)[0]["first"] is False and reader.rivals(watch)[0]["last_read_at"] is not None
     assert [k for k in drafts.waiting() if k[0] == rival["id"]] == []       # no product's words yet: not drafted
 
     row = drafts.claim(rival["id"], "101")

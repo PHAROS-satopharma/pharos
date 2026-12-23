@@ -440,6 +440,15 @@ def test_a_forged_team_address_is_held_unread(tmp_path):
     assert not imap.seen and not db.cases
 
 
+def test_an_spf_pass_alone_does_not_open_a_case(tmp_path):
+    """SPF proves the sending server, which other customers of a shared mail service use too."""
+    spf = b"Authentication-Results: atlas1.mail.yahoo.com; spf=pass smtp.mailfrom=satopharma.com\r\n"
+    imap, db = FakeIMAP({b"1": _forward("CASE", auth=spf)}), MailDb()
+    assert mail.collect(db, Archive(tmp_path), connect=lambda: imap, authserv_domains=YAHOO) == {"opened": 0,
+                                                                                                "held": 1}
+    assert not imap.seen and not db.cases
+
+
 def test_a_message_already_opened_is_not_opened_twice(tmp_path):
     raw = _forward("CASE 1")
     db = MailDb()

@@ -61,6 +61,7 @@ MAX_LISTED = 10               # reports named in one message; the rest are a cou
 PUBMED = "https://pubmed.ncbi.nlm.nih.gov"
 RIVAL_DAYS = 400              # how far back PubMed is asked for a rival ingredient's reviews, by the day they entered
 RIVAL_MAX = 60                # reviews read for one rival ingredient, newest first
+RIVAL_LATE_DAYS = 7           # PubMed can list a review some days after the day it took it in
 RIVAL_FIRST = 5               # of a first read, the newest that are drafted; the rest is the baseline
 # the abstract speaks of an unwanted effect, and the paper is a review of the evidence, not one experiment
 HARM = ('("adverse effects"[Subheading] OR adverse[Title/Abstract] OR safety[Title/Abstract] OR '
@@ -220,14 +221,18 @@ def _pub_day(article: Any) -> date | None:
 
 
 def parse_papers(xml_text: str) -> list[dict]:
-    """The papers of an efetch answer: ``{"pmid", "title", "journal", "published_on", "kinds", "abstract", "url"}``.
+    """The papers of an efetch answer: ``{"pmid", "title", "journal", "published_on", "entered_on", "kinds",
+    "abstract", "url"}``; ``entered_on`` is the day PubMed took the paper in.
     The authors are not kept. A record without a number or a title is left out."""
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
         raise ValueError(f"PubMed's answer is not XML: {exc}") from exc
     out = []
-    for cit in root.iterfind("PubmedArticle/MedlineCitation"):
+    for record in root.iterfind("PubmedArticle"):
+        cit = record.find("MedlineCitation")
+        if cit is None:
+            continue
         article = cit.find("Article")
         pmid = (cit.findtext("PMID") or "").strip()
         title = _words(article.find("ArticleTitle")) if article is not None else ""
@@ -242,6 +247,7 @@ def parse_papers(xml_text: str) -> list[dict]:
                  if k and k != "Journal Article"]
         journal = _words(article.find("Journal/ISOAbbreviation")) or _words(article.find("Journal/Title"))
         out.append({"pmid": pmid, "title": title, "journal": journal or None, "published_on": _pub_day(article),
+                    "entered_on": _xml_day(record.find("PubmedData/History/PubMedPubDate[@PubStatus='entrez']")),
                     "kinds": kinds, "abstract": "\n".join(parts) or None, "url": f"{PUBMED}/{pmid}/"})
     return out
 
@@ -406,7 +412,7 @@ class State:
     def rivals(self, ingredient: str) -> list[dict]:
         """The active rival ingredients set beside a watch ingredient (0118); ``first`` until its first read."""
         return self.db.fetchall(
-            """select id::text as id, names, first_read_at is null as first from watch_rival
+            """select id::text as id, names, first_read_at is null as first, last_read_at from watch_rival
                 where ingredient_id = %(i)s::uuid and active order by name_en""", {"i": ingredient})
 
     def known_papers(self, rival: str) -> set[str]:
@@ -423,8 +429,8 @@ class State:
              "url": paper["url"], "b": baseline})
 
     def rival_read(self, rival: str) -> None:
-        self.db.execute("update watch_rival set first_read_at = coalesce(first_read_at, now()) where id = %(r)s::uuid",
-                        {"r": rival})
+        self.db.execute("update watch_rival set first_read_at = coalesce(first_read_at, now()), last_read_at = now() "
+                        "where id = %(r)s::uuid", {"r": rival})
 
 
 # ───────────────────────────── one run ─────────────────────────────
@@ -488,13 +494,19 @@ def watch_caers(state: Any, tell: Callable[[str, str], bool], ingredient: dict, 
 
 def keep_rival(state: Any, rival: dict, papers: list[dict]) -> int:
     """Keep the reviews not kept yet; how many of them wait for a draft. A first read leaves all but its newest
-    ``RIVAL_FIRST`` as the baseline."""
+    ``RIVAL_FIRST`` as the baseline; a later one leaves what PubMed took in before the last read (an old review
+    that only now came into the list, or was found by a name added)."""
+    last = rival.get("last_read_at")
+    since = last.date() - timedelta(days=RIVAL_LATE_DAYS) if last else date.min
     known = state.known_papers(rival["id"])
     new = sorted((p for p in papers if p["pmid"] not in known),
                  key=lambda p: (p["published_on"] or date.min, int(p["pmid"])), reverse=True)
     waiting = 0
     for k, paper in enumerate(new):
-        baseline = bool(rival["first"]) and k >= RIVAL_FIRST
+        if rival["first"]:
+            baseline = k >= RIVAL_FIRST
+        else:
+            baseline = (paper.get("entered_on") or date.min) < since
         state.add_paper(rival["id"], paper, baseline=baseline)
         waiting += not baseline
     state.rival_read(rival["id"])

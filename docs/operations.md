@@ -44,14 +44,14 @@ day before from 07:00 Cairo), at most four times a period; the run starts within
 week or day only when it has no report yet, so GitHub's late run changes nothing and a signed week keeps its
 fingerprint. A run by hand still makes it again. Its attempts are in `ops_alert_log` (kind `report_kick`).
 
-Every run has a time budget (`PHAROS_TIME_BUDGET_MIN`, about 10 minutes under the job's timeout), and in a
+Every run has a time budget (`PHAROS_TIME_BUDGET_MIN`), and in a
 normal run one source gets at most 10 minutes (NCBI literature 15). When the budget runs out the run stops starting new notices
 and sources and ends cleanly; what is left waits for the next run, and the source checked longest ago goes
 first next time. The screening log shows "time budget reached" on a source that was cut short. A source that
 found more new items than its `max_new_items` shows "item cap reached"; the rest are read on the next run, and
 the run does not count as complete, so NCBI literature reads the same days again. A run that
 crashes is recorded as not ok. Every run except the weekly one ends with a pack asked for on Reports, when one
-waits (at most 20 minutes, see *Packs on request*): the 4h, 12h and monthly runs have 60 minutes, the daily 80.
+waits (at most 20 minutes, see *Packs on request*): the 4h, 12h and monthly runs have 95 minutes, the daily and literature runs 130, a run by hand 240.
 
 ## Actions minutes budget
 
@@ -1316,8 +1316,8 @@ ingredient before it, and the default) or `watch`.
 - **Telegram.** "Every ingredient" means every pharmacovigilance ingredient. A notice whose ingredients are all in
   the watch lane goes only to the people subscribed to one of them **by name** (*People* or *My account* →
   *Ingredient notices* → choose it), headed *product watch · new notice*. A notice that also names a
-  pharmacovigilance ingredient is pharmacovigilance's notice as before. A new paper that names only watch
-  ingredients is sent at once to the same people, headed *product watch · new study*: the lane's people asked to
+  pharmacovigilance ingredient is pharmacovigilance's notice as before. A new paper that names a watch
+  ingredient, also beside a pharmacovigilance one, is sent at once to the same people and to nobody else, headed *product watch · new study*: the lane's people asked to
   hear of every study. It is never in the daily message's *Possible case reports*, which starts the 15-day date.
 - **Reports.** The daily and weekly reports list no watch ingredient, the monthly format lists none of its notices,
   and the whole-period count of the literature references leaves its own searches out. In *Everything new per

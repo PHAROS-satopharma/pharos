@@ -742,6 +742,14 @@ def test_a_watch_lane_paper_is_told_at_once_as_a_study_and_is_no_case_for_the_da
     assert [r["kind"] for r in s.notification] == ["immediate"]
 
 
+def test_a_paper_that_also_names_a_pharmacovigilance_ingredient_reaches_only_the_watch_people():
+    s, _, paper = store_with_watch_lane()
+    s.add_issue_ingredients(paper, ["ing-1"])
+    assert Notifier(s, s.settings(), telegram=ExplodingTelegram()).issue_alert(paper) == 1
+    (row,) = s.notification
+    assert row["person_id"] == "p4" and row["summary"].startswith("<b>PHAROS</b> · product watch · new study")
+
+
 def test_a_watch_lane_paper_in_history_is_never_told():
     s, _, paper = store_with_watch_lane()
     s.issue[paper]["is_backfill"] = True                 # a search's first look-back of 12 months

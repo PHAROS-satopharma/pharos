@@ -334,7 +334,8 @@ class MemoryStore:
             d["structured"] = {**s, "case_report": None, "case_report_was": s.get("case_report"), "names_checked": day}
 
     def ingredients_without_spc(self) -> list[str]:
-        return [i for i, r in self.ingredient.items() if r.get("active", True) and i not in self.spc_mah]
+        return [i for i, r in self.ingredient.items() if r.get("active", True) and i not in self.spc_mah
+                and not self._watch(i)]
 
     def mah_names(self, ingredient_ids: Iterable[str]) -> list[str]:
         return sorted({m for i in ingredient_ids for m in self.spc_mah.get(i, [])})
@@ -426,6 +427,7 @@ class MemoryStore:
         return {**iss, "document_id": d["id"], "url": d["url"], "title_orig": d["title_orig"],
                 "lang": d.get("lang"), "country_name": reg.get("country_name"),
                 "regulator_name": reg.get("name"), "source_kind": src.get("kind"), "ingredient_ids": ing_ids,
+                "watch_ids": [g for g in ing_ids if self._watch(g)],
                 "watch_only": bool(ing_ids) and all(self._watch(g) for g in ing_ids),
                 "ingredients": sorted(self.ingredient[g]["inn_en"] for g in ing_ids
                                       if g in self.ingredient),
