@@ -374,9 +374,16 @@ class Store:
         return out
 
     def ingredients_without_spc(self) -> list[str]:
+        """The pharmacovigilance ingredients still owed their first label look-up: no product found, and a working
+        label source that has not been asked for them (spc_listing, 0091). After that the weekly watch asks."""
         rows = self.db.fetchall(
             """select i.id from ingredient i
-                where i.active and not exists (select 1 from spc_product p where p.ingredient_id = i.id)""")
+                where i.active and i.lane <> 'watch'
+                  and not exists (select 1 from spc_product p where p.ingredient_id = i.id)
+                  and exists (select 1 from source s
+                               where s.kind = 'spc' and s.enabled and s.health in ('unknown', 'ok')
+                                 and not exists (select 1 from spc_listing l
+                                                  where l.source_id = s.id and l.ingredient_id = i.id))""")
         return [str(r["id"]) for r in rows]
 
     def mah_names(self, ingredient_ids: Iterable[str]) -> list[str]:
@@ -498,7 +505,8 @@ class Store:
         row["ingredients"] = row.get("ingredients") or []
         # every ingredient it names is in the product watch lane (0117): never pharmacovigilance's notice
         lanes = self.db.fetchall(
-            "select lane from ingredient where id = any(%(ids)s::uuid[])", {"ids": row["ingredient_ids"]})
+            "select id, lane from ingredient where id = any(%(ids)s::uuid[])", {"ids": row["ingredient_ids"]})
+        row["watch_ids"] = [str(r["id"]) for r in lanes if r["lane"] == "watch"]
         row["watch_only"] = bool(lanes) and all(r["lane"] == "watch" for r in lanes)
         return row
 
@@ -772,6 +780,22 @@ class Store:
         for r in rows:
             out.setdefault(str(r["issue_id"]), set()).add(str(r["person_id"]))
         return out
+
+    def refused_watch_messages(self, since: datetime) -> list[dict]:
+        """The product watch messages (immediate, with no notice) that reached somebody since ``since`` and that
+        Telegram refused another person, who never got them: person_id, telegram_chat_id, summary (the text). One
+        that reached nobody is sent again by its own reader."""
+        return self.db.fetchall(
+            """select n.person_id::text as person_id, p.telegram_chat_id, n.summary
+                 from notification n join person p on p.id = n.person_id
+                where n.kind = 'immediate' and n.issue_id is null and not n.dry_run
+                  and p.active and p.telegram_chat_id is not null
+                  and exists (select 1 from notification o
+                               where o.kind = 'immediate' and o.issue_id is null and o.summary = n.summary
+                                 and o.tg_message_id is not null and o.sent_at >= %(s)s)
+                group by n.person_id, p.telegram_chat_id, n.summary
+               having bool_and(n.error is not null and n.tg_message_id is null)
+                order by min(n.sent_at)""", {"s": since})
 
     def class_only_issues_since(self, since: datetime) -> list[str]:
         rows = self.db.fetchall(

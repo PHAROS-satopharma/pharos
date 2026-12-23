@@ -160,7 +160,7 @@ class Notifier:
         ingredients = ", ".join(issue.get("ingredients") or []) or "watched ingredient"
         doc_type = DOC_TYPE_LABEL.get(issue.get("doc_type") or "other", "Notice")
         what = "new notice"
-        if issue.get("watch_only"):       # the product watch lane (0117): said so, and a paper is a study
+        if issue.get("watch_only") or is_paper(issue):    # the product watch lane (0117): a paper is a study
             what = "product watch · " + ("new study" if is_paper(issue) else "new notice")
         return "\n".join([
             f"<b>{BRAND}</b> · {what}",
@@ -208,13 +208,15 @@ class Notifier:
         """Immediate message for an ingredient-specific new issue (to ``only`` these people, when
         given). Returns messages written. A paper is never sent: it is read in the app and the report. The one
         exception is a paper of the product watch lane (0117), whose people ask to hear of every new study:
-        it goes to who subscribed to its ingredient by name, and to nobody else."""
+        it goes to who subscribed to its ingredient by name, and to nobody else, also when the paper names a
+        pharmacovigilance ingredient too."""
         issue = self.store.issue_for_alert(issue_id)
         if not issue or issue.get("class_only") or issue.get("is_backfill"):
             return 0
-        if is_paper(issue) and not issue.get("watch_only"):
+        about = (issue.get("watch_ids") if is_paper(issue) else issue.get("ingredient_ids")) or []
+        if is_paper(issue) and not about:
             return 0
-        people = self.store.subscribers("ingredient", issue.get("ingredient_ids") or [])
+        people = self.store.subscribers("ingredient", about)
         if not people:
             return 0
         text = self.issue_message(issue)
@@ -232,7 +234,8 @@ class Notifier:
     def watch_message(self, ingredient_id: str, text: str) -> int:
         """A message of the product watch lane's own readers (collectors/product_watch.py) to the people
         subscribed to the ingredient by name. Returns how many it reached (a dry run counts: its row is written);
-        0 when nobody is subscribed or Telegram refused everyone, and the caller then tries again next time."""
+        0 when nobody is subscribed or Telegram refused everyone, and the caller then tries again next time. When
+        it reached only some, retry_refused_alerts sends it to the others."""
         reached = 0
         for person in self.store.subscribers("ingredient", [ingredient_id]):
             message_id = self._deliver(person, None, "immediate", text)
@@ -241,13 +244,18 @@ class Notifier:
 
     def retry_refused_alerts(self) -> int:
         """Immediate alerts Telegram refused (or a network error stopped) are sent again, for two days
-        from the first refusal, to the people who never got them. Returns messages written."""
+        from the first refusal, to the people who never got them; so is a product watch message that reached
+        only some of its people. Returns messages written."""
         sent = 0
         for issue_id, people in self.store.refused_alerts(self.now() - ALERT_RETRY).items():
             try:
                 sent += self.issue_alert(issue_id, only=people)
             except Exception:  # noqa: BLE001 - one retry failing never stops the others
                 log.warning("alert retry for %s failed", issue_id, exc_info=True)
+        if not self.dry_run:
+            for row in self.store.refused_watch_messages(self.now() - ALERT_RETRY):
+                self._deliver(row, None, "immediate", row["summary"])
+                sent += 1
         return sent
 
     def _digest_due_at(self) -> datetime:

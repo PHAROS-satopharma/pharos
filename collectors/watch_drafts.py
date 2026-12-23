@@ -42,7 +42,7 @@ import sys
 import time
 from typing import Any, Callable
 
-from collectors.alerts import BRAND, Notifier, esc, esc_cut
+from collectors.alerts import BRAND, MAX_MESSAGE_CHARS, Notifier, esc, esc_cut
 from collectors.quality_drafts import MODEL, DraftFailed
 
 log = logging.getLogger("collectors.watch_drafts")
@@ -107,6 +107,8 @@ FIELDS = tuple(SCHEMA["required"])
 AGAIN = ("\n\nThe post you wrote for this review used words the product's advertising rules refuse: {words}. Write "
          "post_ar again without them and without any word that means the same. Keep the other fields.")
 NO_PRODUCT = "No product is set beside this ingredient (watch_product), so no post can be made."
+NO_TIME = "The run was out of time to ask the reader again."
+TOO_LONG = "The post is longer than one Telegram message."
 NO_ABSTRACT = "المراجعة منشورة من غير ملخص، فمفيش حاجة تتقري منها."
 WITHHELD = "المسودة فيها كلمات قواعد الإعلانات بتمنعها ({words})، فاتحجبت. البوست ده يتكتب بالإيد."
 
@@ -136,7 +138,8 @@ def call_drafter(text: str, client: Any = None) -> tuple[dict, str]:
 
     from collectors.core import claude
 
-    client = client or claude.client()
+    # the client's own retries would each wait REQUEST_S again, past the step's ten minutes: the next run retries
+    client = client or claude.client().with_options(max_retries=0)
     try:
         message = client.messages.create(
             model=MODEL,
@@ -294,6 +297,27 @@ class State:
             {"s": status, "v": f.get("verdict"), "sum": f.get("summary_ar") or None, "why": f.get("reason_ar") or None,
              "chk": f.get("to_check_ar") or None, "post": post, "m": model, "e": error, "r": rival_id, "p": pmid})
 
+    def release(self, rival_id: str, pmid: str, error: str) -> None:
+        """Puts a claimed review back to wait, its attempt not spent."""
+        self.db.execute(
+            """update watch_paper set status = 'waiting', attempts = greatest(attempts - 1, 0), error = %(e)s
+                where rival_id = %(r)s::uuid and pmid = %(p)s""", {"e": error, "r": rival_id, "p": pmid})
+
+    def give_up(self, rival_id: str, pmid: str, error: str) -> bool:
+        """Marks a review whose last attempt broke off as failed; False when it has attempts left."""
+        return self.db.fetchone(
+            f"""update watch_paper set status = 'failed', error = %(e)s
+                 where rival_id = %(r)s::uuid and pmid = %(p)s and status = 'drafting'
+                   and attempts >= {MAX_ATTEMPTS} returning pmid""",
+            {"e": error, "r": rival_id, "p": pmid}) is not None
+
+    def give_up_stale(self) -> None:
+        """The same for one whose last run ended before it could say so."""
+        self.db.execute(
+            f"""update watch_paper set status = 'failed', error = coalesce(error, 'The last attempt did not finish.')
+                 where not baseline and status = 'drafting' and attempts >= {MAX_ATTEMPTS}
+                   and started_at < now() - interval '{STALE}'""")
+
     def untold(self) -> list[dict]:
         """The drafts worth a post whose reading, or whose post, has not reached its people yet; oldest first."""
         return self.db.fetchall(
@@ -315,15 +339,18 @@ class State:
 
 # ───────────────────────────── one draft ─────────────────────────────
 def draft_one(state: Any, rival_id: str, pmid: str, *,
-              drafter: Callable[[str], tuple[dict, str]] = call_drafter) -> str:
-    """Makes one draft; returns ``post``, ``nothing``, ``waiting`` (to try again), ``failed`` or ``skipped``."""
+              drafter: Callable[[str], tuple[dict, str]] = call_drafter,
+              in_time: Callable[[], bool] = lambda: True) -> str:
+    """Makes one draft (the reader is asked a second time only while ``in_time()``); returns ``post``, ``nothing``,
+    ``waiting`` (to try again), ``failed`` or ``skipped``."""
     row = state.claim(rival_id, pmid)
     if row is None:
         return "skipped"
+    if not row.get("product_ar"):             # it waits, no attempt spent, until a product is set
+        state.release(rival_id, pmid, NO_PRODUCT)
+        return "waiting"
     post = error = model = None
     try:
-        if not row.get("product_ar"):
-            raise DraftFailed(NO_PRODUCT)
         if not (row.get("abstract") or "").strip():
             fields = {"verdict": "nothing", "reason_ar": NO_ABSTRACT}
         else:
@@ -331,6 +358,9 @@ def draft_one(state: Any, rival_id: str, pmid: str, *,
             fields, model = drafter(text)
             never = row.get("never") or []
             words = refused(fields["post_ar"], never) if fields["verdict"] == "post" else []
+            if words and not in_time():
+                state.release(rival_id, pmid, NO_TIME)
+                return "waiting"
             if words:                 # asked once more, told which words; a post still carrying one is withheld
                 fields, model = drafter(text + AGAIN.format(words=", ".join(words)))
                 words = refused(fields["post_ar"], never) if fields["verdict"] == "post" else []
@@ -339,6 +369,8 @@ def draft_one(state: Any, rival_id: str, pmid: str, *,
                     error = WITHHELD.format(words="، ".join(words))
                 else:
                     post = compose(fields["post_ar"], row)
+                    if len(esc(post)) > MAX_MESSAGE_CHARS:      # Telegram would refuse it; a cut would lose its last line
+                        raise DraftFailed(TOO_LONG, passing=True)
     except DraftFailed as exc:
         again = exc.passing and int(row["attempts"]) < MAX_ATTEMPTS
         state.save(rival_id, pmid, status="waiting" if again else "failed", error=str(exc))
@@ -369,15 +401,25 @@ def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, 
     reached from this run, they wait), then tells the drafts not told yet. What was done, in words: counts only."""
     counts = {"post": 0, "nothing": 0, "waiting": 0, "failed": 0}
     started, left = clock(), 0
+    state.give_up_stale()
+
+    def in_time() -> bool:
+        return clock() - started <= BUDGET_S
+
     for rival_id, pmid in (state.waiting() if drafter is not None else []):
-        if clock() - started > BUDGET_S:          # out of time: untouched, it is the next run's
+        if not in_time():          # out of time: untouched, it is the next run's
             left += 1
             continue
         try:
-            status = draft_one(state, rival_id, pmid, drafter=drafter)
+            status = draft_one(state, rival_id, pmid, drafter=drafter, in_time=in_time)
         except Exception as exc:  # noqa: BLE001 - one draft never stops the others; it is taken again when stale
             log.error("a watch draft could not be made (%s)", type(exc).__name__)
             status = "waiting"
+            try:
+                if state.give_up(rival_id, pmid, f"The draft broke off ({type(exc).__name__})."):
+                    status = "failed"
+            except Exception as again:  # noqa: BLE001 - give_up_stale() marks it on a later run
+                log.error("a watch draft could not be marked failed (%s)", type(again).__name__)
         if status in counts:
             counts[status] += 1
     told = 0

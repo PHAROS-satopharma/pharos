@@ -3,8 +3,8 @@ pharos@satopharma.com with the word CASE in the subject, and the case opens by i
 
 Each UNSEEN message whose subject has the word CASE and whose From address is an active reviewer's or
 administrator's own email (``person.email``) is checked like newsletter mail (``collectors/core/imap_inbox.py``):
-the receiving server's verdict must pass for the sender's domain, or, when the server gave none, PHAROS's own DKIM
-check must. Then the raw message is archived under ``inbound/`` (never overwritten), written to ``inbound_email``
+the receiving server's DMARC or DKIM verdict (never SPF alone) must pass for the sender's domain, or, when the
+server gave none, PHAROS's own DKIM check must. Then the raw message is archived under ``inbound/`` (never overwritten), written to ``inbound_email``
 (no source: it is not a newsletter), and the case is opened (origin email, day zero the Cairo day the message is
 dated, the forwarding person as its creator), all in one transaction; only then is the message marked Seen.
 Any other message is left unread and untouched. Never sends mail.
@@ -29,6 +29,8 @@ from collectors.core.imap_inbox import (MAX_RAW_BYTES, NOT_CONFIGURED, _connect,
 log = logging.getLogger("collectors.cases.mail")
 
 CAIRO = ZoneInfo("Africa/Cairo")
+# SPF proves the server that sent the message, not the From address a team member is known by
+SENDER_PROOF = ("dmarc", "dkim")
 SUBJECT_WORD = re.compile(r"(?<![A-Za-z])case(?![A-Za-z])", re.I)
 
 
@@ -103,7 +105,7 @@ def collect(db: Any, archive: Archive, *, connect: Callable[[], imaplib.IMAP4] |
             if person is None or not SUBJECT_WORD.search(str(msg.get("Subject", ""))):
                 continue  # not a forwarded case: left unread and untouched
             domain = addr.rsplit("@", 1)[-1].lower()
-            verified = sender_verified(head, [domain], authserv)
+            verified = sender_verified(head, [domain], authserv, SENDER_PROOF)
             if not verified and has_trusted_verdict(head, authserv):
                 log.warning("mail: message %s claims a team address but the sender is not verified (%s); left "
                             "unread", uid, auth_summary(head))

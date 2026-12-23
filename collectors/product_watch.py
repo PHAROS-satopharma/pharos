@@ -61,6 +61,7 @@ MAX_LISTED = 10               # reports named in one message; the rest are a cou
 PUBMED = "https://pubmed.ncbi.nlm.nih.gov"
 RIVAL_DAYS = 400              # how far back PubMed is asked for a rival ingredient's reviews, by the day they entered
 RIVAL_MAX = 60                # reviews read for one rival ingredient, newest first
+RIVAL_LATE_DAYS = 7           # PubMed can list a review some days after the day it took it in
 RIVAL_FIRST = 5               # of a first read, the newest that are drafted; the rest is the baseline
 # the abstract speaks of an unwanted effect, and the paper is a review of the evidence, not one experiment
 HARM = ('("adverse effects"[Subheading] OR adverse[Title/Abstract] OR safety[Title/Abstract] OR '
@@ -210,14 +211,18 @@ def _pub_day(article: Any) -> date | None:
 
 
 def parse_papers(xml_text: str) -> list[dict]:
-    """The papers of an efetch answer: ``{"pmid", "title", "journal", "published_on", "kinds", "abstract", "url"}``.
+    """The papers of an efetch answer: ``{"pmid", "title", "journal", "published_on", "entered_on", "kinds",
+    "abstract", "url"}``; ``entered_on`` is the day PubMed took the paper in.
     The authors are not kept. A record without a number or a title is left out."""
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
         raise ValueError(f"PubMed's answer is not XML: {exc}") from exc
     out = []
-    for cit in root.iterfind("PubmedArticle/MedlineCitation"):
+    for record in root.iterfind("PubmedArticle"):
+        cit = record.find("MedlineCitation")
+        if cit is None:
+            continue
         article = cit.find("Article")
         pmid = (cit.findtext("PMID") or "").strip()
         title = _words(article.find("ArticleTitle")) if article is not None else ""
@@ -232,6 +237,7 @@ def parse_papers(xml_text: str) -> list[dict]:
                  if k and k != "Journal Article"]
         journal = _words(article.find("Journal/ISOAbbreviation")) or _words(article.find("Journal/Title"))
         out.append({"pmid": pmid, "title": title, "journal": journal or None, "published_on": _pub_day(article),
+                    "entered_on": _xml_day(record.find("PubmedData/History/PubMedPubDate[@PubStatus='entrez']")),
                     "kinds": kinds, "abstract": "\n".join(parts) or None, "url": f"{PUBMED}/{pmid}/"})
     return out
 
@@ -267,26 +273,32 @@ def _sentence(words: list[str], limit: int) -> str:
     return listed + (f", and {len(words) - limit} more" if len(words) > limit else "")
 
 
-def reports_message(ingredient: str, reports: list[dict]) -> str:
+def reports_messages(ingredient: str, reports: list[dict]) -> list[tuple[str, list[str]]]:
+    """The message, in parts Telegram takes, split between reports; each part with the numbers it tells. The
+    reports only counted (over ``MAX_LISTED``) are told by the last part."""
     n = len(reports)
-    lines = [
+    header = "\n".join([
         f"<b>{BRAND}</b> · product watch · FDA supplement reports",
         f"<b>{esc(ingredient)}</b>",
         f"{n} new adverse event report{'' if n == 1 else 's'} to the FDA name{'s' if n == 1 else ''} it "
         "(food and supplements, CAERS). A report is a suspicion somebody filed, not a proven effect.",
-    ]
+    ])
+    entries: list[tuple[str | None, str]] = []
     for r in reports[:MAX_LISTED]:
         head = " · ".join(x for x in (esc(r["report_number"]), esc(fmt_date(r["created_on"])) if r["created_on"] else "",
                                        esc_cut(_sentence(r["outcomes"], 3), 200)) if x)
-        lines += ["", f"• {head}"]
+        lines = [f"• {head}"]
         if r["products"]:
             lines.append(f"  {esc_cut(_sentence(r['products'], 2), 300)}")
         if r["reactions"]:
             lines.append(f"  {esc_cut(_sentence(r['reactions'], 8), 500)}")
         lines.append(f'  <a href="{html.escape(report_link(r["report_number"]), quote=True)}">Open the report</a>')
+        entries.append((r["report_number"], ("\n" if entries else "") + "\n".join(lines)))
     if n > MAX_LISTED:
-        lines += ["", f"… and {n - MAX_LISTED} more."]
-    return "\n".join(lines)
+        entries.append((None, f"\n… and {n - MAX_LISTED} more."))
+    parts = Notifier.digest_parts(header, entries, 0)
+    parts[-1][1].extend(r["report_number"] for r in reports[MAX_LISTED:])
+    return parts
 
 
 # ───────────────────────────── the lane's tables ─────────────────────────────
@@ -297,9 +309,11 @@ class State:
     def __init__(self, db: Any) -> None:
         self.db = db
 
-    def searched(self, ingredient: str, reader: str) -> bool:
-        return self.db.fetchone("select 1 as x from watch_search where ingredient_id = %(i)s::uuid and reader = %(r)s",
-                                {"i": ingredient, "r": reader}) is not None
+    def searched(self, ingredient: str, reader: str) -> list[str] | None:
+        """The names of the reader's last read for the ingredient; None before its first."""
+        row = self.db.fetchone("select names from watch_search where ingredient_id = %(i)s::uuid and reader = %(r)s",
+                               {"i": ingredient, "r": reader})
+        return list(row["names"]) if row else None
 
     def mark_searched(self, ingredient: str, reader: str, names: list[str], found: int) -> None:
         self.db.execute(
@@ -358,7 +372,7 @@ class State:
     def rivals(self, ingredient: str) -> list[dict]:
         """The active rival ingredients set beside a watch ingredient (0118); ``first`` until its first read."""
         return self.db.fetchall(
-            """select id::text as id, names, first_read_at is null as first from watch_rival
+            """select id::text as id, names, first_read_at is null as first, last_read_at from watch_rival
                 where ingredient_id = %(i)s::uuid and active order by name_en""", {"i": ingredient})
 
     def known_papers(self, rival: str) -> set[str]:
@@ -375,8 +389,8 @@ class State:
              "url": paper["url"], "b": baseline})
 
     def rival_read(self, rival: str) -> None:
-        self.db.execute("update watch_rival set first_read_at = coalesce(first_read_at, now()) where id = %(r)s::uuid",
-                        {"r": rival})
+        self.db.execute("update watch_rival set first_read_at = coalesce(first_read_at, now()), last_read_at = now() "
+                        "where id = %(r)s::uuid", {"r": rival})
 
 
 # ───────────────────────────── one run ─────────────────────────────
@@ -406,29 +420,39 @@ def watch_livertox(state: Any, tell: Callable[[str, str], bool], ingredient: dic
 
 
 def watch_caers(state: Any, tell: Callable[[str, str], bool], ingredient: dict, reports: list[dict]) -> int:
-    """Keep the reports read and tell the new ones in one message; how many reports were told."""
-    first = not state.searched(ingredient["id"], "caers")
+    """Keep the reports read and tell the new ones; how many reports were told. The first read, and the first with
+    a name added, is a baseline: what it finds is years of old reports."""
+    before = state.searched(ingredient["id"], "caers")
+    first = before is None or not set(ingredient["names"][:MAX_NAMES]) <= set(before[:MAX_NAMES])
     known = state.known_reports(ingredient["id"])
     state.add_reports(ingredient["id"], [r for r in reports if r["report_number"] not in known], baseline=first)
     state.mark_searched(ingredient["id"], "caers", ingredient["names"], len(reports))
     waiting = state.untold_reports(ingredient["id"])       # the new ones, and any a refused message left
     if not waiting:
         return 0
-    if not tell(ingredient["id"], reports_message(ingredient["inn_en"], waiting)):
-        return 0
-    state.reports_told(ingredient["id"], [r["report_number"] for r in waiting])
-    return len(waiting)
+    told = 0
+    for text, numbers in reports_messages(ingredient["inn_en"], waiting):
+        if tell(ingredient["id"], text):
+            state.reports_told(ingredient["id"], numbers)
+            told += len(numbers)
+    return told
 
 
 def keep_rival(state: Any, rival: dict, papers: list[dict]) -> int:
     """Keep the reviews not kept yet; how many of them wait for a draft. A first read leaves all but its newest
-    ``RIVAL_FIRST`` as the baseline."""
+    ``RIVAL_FIRST`` as the baseline; a later one leaves what PubMed took in before the last read (an old review
+    that only now came into the list, or was found by a name added)."""
+    last = rival.get("last_read_at")
+    since = last.date() - timedelta(days=RIVAL_LATE_DAYS) if last else date.min
     known = state.known_papers(rival["id"])
     new = sorted((p for p in papers if p["pmid"] not in known),
                  key=lambda p: (p["published_on"] or date.min, int(p["pmid"])), reverse=True)
     waiting = 0
     for k, paper in enumerate(new):
-        baseline = bool(rival["first"]) and k >= RIVAL_FIRST
+        if rival["first"]:
+            baseline = k >= RIVAL_FIRST
+        else:
+            baseline = (paper.get("entered_on") or date.min) < since
         state.add_paper(rival["id"], paper, baseline=baseline)
         waiting += not baseline
     state.rival_read(rival["id"])

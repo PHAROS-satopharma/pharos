@@ -115,9 +115,10 @@ def _server_results(raw_headers: bytes) -> str:
 
 
 def sender_verified(raw_headers: bytes, allowed: Iterable[str],
-                    authserv_domains: Iterable[str]) -> bool:
-    """True when the topmost Authentication-Results, written by a trusted server, shows DMARC, DKIM or
-    SPF passing for an allowed domain."""
+                    authserv_domains: Iterable[str],
+                    methods: tuple[str, ...] = ("dmarc", "dkim", "spf")) -> bool:
+    """True when the topmost Authentication-Results, written by a trusted server, shows one of ``methods``
+    (DMARC, DKIM or SPF) passing for an allowed domain."""
     top = _server_results(raw_headers)              # the receiving server's own header comes first
     if not top:
         return False
@@ -131,6 +132,8 @@ def sender_verified(raw_headers: bytes, allowed: Iterable[str],
             continue
         props = {k.lower(): _domain_of(v) for k, v in _AR_PROP.findall(clause)}
         method = m.group(1).lower()
+        if method not in methods:
+            continue
         keys = {"dmarc": ("header.from",), "dkim": ("header.d", "header.i"),
                 "spf": ("smtp.mailfrom",)}[method]
         if any(props.get(k) and domain_matches(props[k], allowed) for k in keys):

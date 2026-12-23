@@ -5,7 +5,7 @@ are the real ones saved under tests/fixtures/product_watch (23 Dec 2026), and Te
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -42,7 +42,7 @@ class MemoryState:
         self.reports: dict[tuple[str, str], dict] = {}
 
     def searched(self, ingredient, reader):
-        return (ingredient, reader) in self.search
+        return self.search.get((ingredient, reader), {}).get("names")
 
     def mark_searched(self, ingredient, reader, names, found):
         self.search[(ingredient, reader)] = {"names": names, "found": found}
@@ -88,7 +88,7 @@ class MemoryState:
         for rows in getattr(self, "beside", {}).values():
             for r in rows:
                 if r["id"] == rival:
-                    r["first"] = False
+                    r["first"], r["last_read_at"] = False, datetime(2027, 3, 3, 4, tzinfo=timezone.utc)
 
 
 class Teller:
@@ -241,9 +241,33 @@ def test_reports_telegram_refused_wait_for_the_next_run_with_the_newer_ones():
 def test_a_long_list_names_ten_reports_and_counts_the_rest():
     reports = [{"report_number": f"R-{k:02d}", "created_on": None, "products": [], "reactions": [], "outcomes": []}
                for k in range(13)]
-    text = pw.reports_message("Garcinia cambogia", reports)
+    ((text, numbers),) = pw.reports_messages("Garcinia cambogia", reports)
+    assert len(numbers) == 13
     assert text.count("Open the report") == 10 and text.endswith("… and 3 more.")
     assert len(text) < 4000                                               # one Telegram message
+
+
+def test_long_reports_go_in_parts_telegram_takes_and_a_refused_part_waits():
+    reports = [{"report_number": f"R-{k:02d}", "created_on": None, "products": ["P" * 290], "outcomes": ["O" * 190],
+                "reactions": ["R" * 480]} for k in range(12)]
+    parts = pw.reports_messages("Garcinia cambogia", reports)
+    assert len(parts) > 1 and all(len(text) <= 4000 for text, _ in parts)
+    assert [n for _, numbers in parts for n in numbers] == [r["report_number"] for r in reports]
+    state = MemoryState()
+    pw.watch_caers(state, Teller(), GARCINIA, [])
+    answers = iter([True, False, False, False])
+    told = pw.watch_caers(state, lambda i, text: next(answers), GARCINIA, reports)
+    assert 0 < told < 12 and len(state.untold_reports("ing-w")) == 12 - told
+
+
+def test_the_old_reports_a_new_name_finds_are_a_baseline():
+    state, tell = MemoryState(), Teller()
+    one, two, three = ({"report_number": f"A-{k}", "created_on": None, "products": [], "reactions": [], "outcomes": []}
+                       for k in range(3))
+    pw.watch_caers(state, tell, GARCINIA, [one])
+    more = {**GARCINIA, "names": [*GARCINIA["names"], "HCA"]}
+    assert pw.watch_caers(state, tell, more, [two, one]) == 0 and tell.sent == []
+    assert pw.watch_caers(state, tell, more, [three, two, one]) == 1        # after it, a new one is news again
 
 
 # ───────────────────────────── a rival ingredient's reviews ─────────────────────────────
@@ -257,7 +281,7 @@ def test_the_search_for_a_rival_is_its_names_in_titles_harm_in_the_abstract_and_
 
 def test_real_reviews_are_kept_as_pubmed_lists_them_without_their_authors():
     side_effects, babies = pw.parse_papers(REVIEWS_XML)
-    assert {k: v for k, v in side_effects.items() if k != "abstract"} == {
+    assert {k: v for k, v in side_effects.items() if k not in ("abstract", "entered_on")} == {
         "pmid": "42033594", "journal": "Sports Med", "published_on": date(2026, 9, 1),
         "title": "Caffeine Use in Sport: A Systematic Review and Meta-analysis of Acute Side Effects and Implications "
                  "for Athlete Health and Safety.",
@@ -266,6 +290,9 @@ def test_real_reviews_are_kept_as_pubmed_lists_them_without_their_authors():
     assert "\nCONCLUSIONS: Caffeine intake in athletes increases the likelihood of side effects" in side_effects["abstract"]
     assert (babies["pmid"], babies["journal"], babies["published_on"]) == (
         "43152436", "Cochrane Database Syst Rev", date(2026, 12, 8))
+    entered = REVIEWS_XML.replace("<PubmedData>", '<PubmedData><History><PubMedPubDate PubStatus="entrez"><Year>2026</Year>'
+                                  "<Month>12</Month><Day>8</Day></PubMedPubDate></History>")
+    assert pw.parse_papers(entered)[1]["entered_on"] == date(2026, 12, 8) and babies["entered_on"] is None
     assert "author" not in side_effects and "Negaresh" not in REVIEWS_XML      # nobody's name is kept
     with pytest.raises(ValueError):
         pw.parse_papers("<html>Checking your browser</html><p>")
@@ -303,10 +330,12 @@ def test_a_rivals_first_read_drafts_its_newest_five_and_the_rest_is_the_baseline
     assert sorted(p for (_, p), row in state.papers.items() if row["baseline"]) == ["100", "101", "102"]
     rival = state.rivals("ing-w")[0]
     assert rival["first"] is False                                         # the first read is over
-    newer = [*_papers(8), {**_papers(1)[0], "pmid": "999", "published_on": None}]
+    newer = [*_papers(8), {**_papers(1)[0], "pmid": "999", "published_on": None, "entered_on": date(2027, 3, 2)},
+             {**_papers(1)[0], "pmid": "998", "entered_on": date(2026, 2, 1)}]
     assert pw.keep_rival(state, rival, newer) == 1                         # a later read keeps only what is new
     assert state.papers[("rv-1", "999")]["baseline"] is False
-    assert pw.keep_rival(state, rival, newer) == 0 and len(state.papers) == 9
+    assert state.papers[("rv-1", "998")]["baseline"] is True               # an old one that only now came into the list
+    assert pw.keep_rival(state, rival, newer) == 0 and len(state.papers) == 10
 
 
 # ───────────────────────────── a whole run ─────────────────────────────

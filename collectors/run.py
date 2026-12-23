@@ -279,11 +279,11 @@ class Runner:
             stats.issues_created += 1
             self.issues_created += 1
         # papers are read on the Ingredients screen and in the weekly report, never on Telegram; a paper that
-        # names only product watch ingredients (0117) is the exception, told to who subscribed to them
+        # names a product watch ingredient (0117) is the exception, told only to who subscribed to that one
         paper = src.kind == "literature" or item.doc_type == "literature"
-        watch_only = bool(ingredients) and ingredients <= self.watch_lane
+        watched = bool(ingredients & self.watch_lane)
         if (result.created or result.alert) and not is_backfill and not dm.class_only and dm.has_high \
-                and (not paper or watch_only):
+                and (not paper or watched):
             stats.alerts.append(result.issue_id)
 
     def _country(self, regulator_id: str) -> str | None:

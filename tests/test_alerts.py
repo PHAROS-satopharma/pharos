@@ -742,6 +742,40 @@ def test_a_watch_lane_paper_is_told_at_once_as_a_study_and_is_no_case_for_the_da
     assert [r["kind"] for r in s.notification] == ["immediate"]
 
 
+def test_a_paper_that_also_names_a_pharmacovigilance_ingredient_reaches_only_the_watch_people():
+    s, _, paper = store_with_watch_lane()
+    s.add_issue_ingredients(paper, ["ing-1"])
+    assert Notifier(s, s.settings(), telegram=ExplodingTelegram()).issue_alert(paper) == 1
+    (row,) = s.notification
+    assert row["person_id"] == "p4" and row["summary"].startswith("<b>PHAROS</b> · product watch · new study")
+
+
+def test_a_watch_message_one_person_missed_is_sent_to_that_person_only(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token-not-real")
+    s, _, _ = store_with_watch_lane()
+    s.person["p5"] = {"id": "p5", "full_name": "Second", "telegram_chat_id": 555, "role": "admin", "active": True}
+    s.subscription.append({"person_id": "p5", "kind": "ingredient", "ingredient_id": "ing-w"})
+
+    class Flaky(RecordingTelegram):
+        refuse = {555}
+
+        def send_message(self, chat_id: int, text: str) -> int:
+            from collectors.alerts import TelegramError
+            if chat_id in self.refuse:
+                raise TelegramError("sendMessage: Bad Gateway")
+            return super().send_message(chat_id, text)
+
+    tg = Flaky()
+    live = Notifier(s, {**s.settings(), "telegram_dry_run": False}, telegram=tg)
+    assert live.watch_message("ing-w", "an update") == 1
+    tg.refuse = set()
+    assert live.retry_refused_alerts() == 1 and tg.messages[-1] == (555, "an update")
+    assert live.retry_refused_alerts() == 0
+    tg.refuse = {444, 555}
+    assert live.watch_message("ing-w", "nobody got it") == 0
+    assert live.retry_refused_alerts() == 0                                       # its reader sends it again
+
+
 def test_a_watch_lane_paper_in_history_is_never_told():
     s, _, paper = store_with_watch_lane()
     s.issue[paper]["is_backfill"] = True                 # a search's first look-back of 12 months

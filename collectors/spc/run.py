@@ -627,8 +627,9 @@ def run_source(ctx, db, store, notifier, source_id: str, ingredients: list[dict]
             if health == "degraded" and prev.get("health") != "degraded":
                 alert = ("degraded", f"{failures} label-watch runs in a row read no label: "
                                      f"{stats.error_text() or 'no product found'}")
-        else:
+        elif not stats.out_of_time or stats.discover_ok or stats.labels_read:
             store.set_source_state(source_id, health="ok", consecutive_failures=0, ok=True)
+        # else: out of time before anything was read, which says nothing about the source
         error = stats.error_text()
         if stats.failed(len(ingredients)):
             # a failure, not a note: source_run_failed() (migration 0018) tells the two apart this way

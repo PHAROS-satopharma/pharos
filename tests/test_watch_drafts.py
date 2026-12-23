@@ -66,6 +66,20 @@ class MemoryState:
             status=status, verdict=f.get("verdict"), summary_ar=f.get("summary_ar"), reason_ar=f.get("reason_ar"),
             to_check_ar=f.get("to_check_ar"), post_ar=post, model=model, error=error)
 
+    def release(self, rival_id, pmid, error):
+        row = self.rows[(rival_id, pmid)]
+        row.update(status="waiting", attempts=row["attempts"] - 1, error=error)
+
+    def give_up(self, rival_id, pmid, error):
+        row = self.rows[(rival_id, pmid)]
+        spent = row["status"] == "drafting" and row["attempts"] >= wd.MAX_ATTEMPTS
+        if spent:
+            row.update(status="failed", error=error)
+        return spent
+
+    def give_up_stale(self):
+        pass
+
     def untold(self):
         return [{**r, "name_en": "caffeine", "ingredient_id": "ing-w", "beside": "Garcinia cambogia"}
                 for r in self.rows.values()
@@ -260,7 +274,7 @@ def test_a_review_not_worth_a_post_or_without_an_abstract_is_kept_and_makes_no_p
     assert len(drafter.asked) == 1 and state.rows[("rv-1", "42033594")]["reason_ar"] == wd.NO_ABSTRACT
 
 
-def test_a_passing_failure_waits_and_the_last_attempt_or_no_product_fails():
+def test_a_passing_failure_waits_and_the_last_attempt_fails_and_no_product_only_waits():
     def unreachable(text):
         raise wd.DraftFailed("The reader could not be reached (APIConnectionError). Try again.", passing=True)
 
@@ -269,8 +283,41 @@ def test_a_passing_failure_waits_and_the_last_attempt_or_no_product_fails():
         "waiting", "waiting", "failed", "skipped"]
     assert "could not be reached" in state.rows[("rv-1", "42033594")]["error"]
     state = MemoryState([REVIEW], product=None)
-    assert wd.draft_one(state, "rv-1", "42033594", drafter=lambda t: pytest.fail("never asked")) == "failed"
-    assert state.rows[("rv-1", "42033594")]["error"] == wd.NO_PRODUCT
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=lambda t: pytest.fail("never asked")) == "waiting"
+    row = state.rows[("rv-1", "42033594")]
+    assert (row["status"], row["attempts"], row["error"]) == ("waiting", 0, wd.NO_PRODUCT)
+
+
+def test_a_draft_that_breaks_off_three_times_is_marked_failed():
+    def broken(text):
+        raise RuntimeError("x")
+
+    s, state = lane_store(), MemoryState([REVIEW])
+    row = state.rows[("rv-1", "42033594")]
+    for _ in range(3):
+        row["status"] = "waiting"                            # taken again once stale
+        words = wd.run(state, Notifier(s, s.settings()), drafter=broken)
+    assert "1 failed" in words and row["status"] == "failed" and "RuntimeError" in row["error"]
+
+
+def test_the_reader_is_not_asked_again_out_of_time_and_a_too_long_post_is_never_kept():
+    state = MemoryState([REVIEW])
+    unsafe = {**ANSWER, "post_ar": "ده أأمن لكم"}
+    reader = answers(unsafe)
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=reader, in_time=lambda: False) == "waiting"
+    assert len(reader.asked) == 1 and state.rows[("rv-1", "42033594")]["attempts"] == 0
+    long = {**ANSWER, "post_ar": "قهوة " * 900}
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=answers(long)) == "waiting"
+    assert state.rows[("rv-1", "42033594")]["error"] == wd.TOO_LONG
+
+
+def test_the_client_never_retries_by_itself(monkeypatch):
+    from collectors.core import claude
+
+    asked = []
+    inner = SimpleNamespace(messages=FakeMessages(json.dumps(ANSWER, ensure_ascii=False)))
+    monkeypatch.setattr(claude, "client", lambda: SimpleNamespace(with_options=lambda **kw: asked.append(kw) or inner))
+    assert wd.call_drafter("facts")[0] == ANSWER and asked == [{"max_retries": 0}]
 
 
 # ───────────────────────────── telling ─────────────────────────────
