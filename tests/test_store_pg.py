@@ -1099,6 +1099,17 @@ def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, ta
                      {"n": MAX_ATTEMPTS, "r": rival["id"]})
     assert drafts.claim(rival["id"], "102") is None                         # the attempts are spent
     assert (rival["id"], "102") not in drafts.waiting()
+    # a review failed by a refusal that was not its own waits again, the attempt not counted (give_back)
+    store.db.execute(
+        """update watch_paper set status = 'failed', attempts = 1, error = 'The reader refused the request (HTTP 400): x'
+            where rival_id = %(r)s::uuid and pmid = '102'""", {"r": rival["id"]})
+    drafts.give_back(rival["id"], "102")
+    drafts.give_back(rival["id"], "101")                                    # a draft that was made is never put back
+    kept = {r["pmid"]: r for r in store.db.fetchall(
+        "select pmid, status, attempts, error from watch_paper where rival_id = %(r)s::uuid", {"r": rival["id"]})}
+    assert (kept["102"]["status"], kept["102"]["attempts"]) == ("waiting", 0) and "HTTP 400" in kept["102"]["error"]
+    assert kept["101"]["status"] == "ready"
+    assert (rival["id"], "102") in drafts.waiting()
     store.db.execute("update watch_paper set status = 'waiting', attempts = 0 where rival_id = %(r)s::uuid and pmid = '102'",
                      {"r": rival["id"]})
     drafts.claim(rival["id"], "102")

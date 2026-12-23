@@ -29,7 +29,15 @@ A run stops taking new reviews ``BUDGET_S`` seconds in, and one request to the r
 so the step always ends inside its ten minutes in the collection (a step that ran out of time would turn the whole
 collection red). What is left waits for the next run, four hours later.
 
-The run's log is public: it prints counts only. The exit status is 1 only when the database cannot be reached.
+A request the reader refuses outright (an HTTP 4xx, before anything is read) is the request's fault or the
+account's, never the review's. So the run tries the next review, and at the second refusal in a row, or when it
+read nothing at all, it stops: those reviews wait again with no attempt spent, and the log says why in the
+reader's own words. A lone refusal in a run that read other reviews is that review's own, and it fails. (The first
+run, on 23 December 2026, had all 25 requests refused, failed every review for good and kept only the status
+code; migration 0119 put them back.)
+
+The run's log is public: it prints counts only, and the reader's own reason when it refuses a request (its error
+type and message, never the review). The exit status is 1 only when the database cannot be reached.
 """
 
 from __future__ import annotations
@@ -54,6 +62,9 @@ TELL_MAX = 5                  # drafts told in one run; the others go with the n
 BUDGET_S = 360                # a run takes no new review after this long; the step has ten minutes in all
 REQUEST_S = 120               # one request to the reader waits this long at most
 MAX_ABSTRACT = 12000          # characters of the abstract given to the reader
+REFUSED_STOP = 2              # requests refused in a row, nothing read between: the reader refuses the run
+REASON_MAX = 200              # characters of the reader's own reason kept from a refusal
+REFUSED_RUN = "the reader refused the requests"
 
 SYSTEM = """You read the abstract of one published review about an ingredient that some food supplements for \
 weight management carry. The owner of another supplement, which does NOT carry that ingredient, wants to tell \
@@ -132,6 +143,23 @@ def facts(row: dict) -> str:
     return "\n".join(lines)
 
 
+class ReaderRefused(DraftFailed):
+    """The reader refused the request itself (an HTTP 4xx), before reading anything: the request's fault or the
+    account's. Whether it is also this review's is known only from the reviews around it (``run``)."""
+
+
+def refusal(exc: Any) -> str:
+    """Why the reader refused a request, in its own words: the error's type and message on one line, cut short.
+    They are the service's words about the request or the account."""
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else {}
+    kind = error.get("type") or getattr(exc, "type", None)
+    said = error.get("message") or getattr(exc, "message", None)
+    words = " ".join(" ".join(str(x) for x in (f"{kind}:" if kind else None, said) if x).split())
+    return words[:REASON_MAX] or "no reason given"
+
+
 def call_drafter(text: str, client: Any = None) -> tuple[dict, str]:
     """The reader's fields and the model that wrote them."""
     import anthropic
@@ -155,7 +183,10 @@ def call_drafter(text: str, client: Any = None) -> tuple[dict, str]:
     except anthropic.WorkloadIdentityError as exc:
         raise DraftFailed("PHAROS could not sign in to the reader.", passing=True) from exc
     except anthropic.APIStatusError as exc:
-        raise DraftFailed(f"The reader refused the request (HTTP {exc.status_code}).") from exc
+        if exc.status_code >= 500:        # 503, 504, 529 (overloaded) have classes of their own: trouble, no refusal
+            raise DraftFailed(f"The reader could not be reached (HTTP {exc.status_code}). Try again.",
+                              passing=True) from exc
+        raise ReaderRefused(f"The reader refused the request (HTTP {exc.status_code}): {refusal(exc)}") from exc
     if message.stop_reason == "refusal":
         raise DraftFailed("The reader declined to draft this.")
     if message.stop_reason == "max_tokens":
@@ -331,6 +362,13 @@ class State:
                   and (p.told_at is null or (p.post_ar is not null and p.post_told_at is null))
                 order by p.drafted_at, p.pmid""")
 
+    def give_back(self, rival_id: str, pmid: str) -> None:
+        """A review that failed on a refusal that was not its own waits again, the attempt not counted. The reason
+        stays on it until its draft is made."""
+        self.db.execute(
+            """update watch_paper set status = 'waiting', attempts = greatest(attempts - 1, 0), started_at = null
+                where rival_id = %(r)s::uuid and pmid = %(p)s and status = 'failed'""", {"r": rival_id, "p": pmid})
+
     def told(self, rival_id: str, pmid: str, what: str) -> None:
         column = {"reading": "told_at", "post": "post_told_at"}[what]
         self.db.execute(f"update watch_paper set {column} = now() where rival_id = %(r)s::uuid and pmid = %(p)s",
@@ -342,7 +380,8 @@ def draft_one(state: Any, rival_id: str, pmid: str, *,
               drafter: Callable[[str], tuple[dict, str]] = call_drafter,
               in_time: Callable[[], bool] = lambda: True) -> str:
     """Makes one draft (the reader is asked a second time only while ``in_time()``); returns ``post``, ``nothing``,
-    ``waiting`` (to try again), ``failed`` or ``skipped``."""
+    ``waiting`` (to try again), ``failed``, ``skipped``, or ``refused``: the reader refused the request, and the
+    review is kept as failed until ``run`` knows whose fault it was."""
     row = state.claim(rival_id, pmid)
     if row is None:
         return "skipped"
@@ -371,6 +410,10 @@ def draft_one(state: Any, rival_id: str, pmid: str, *,
                     post = compose(fields["post_ar"], row)
                     if len(esc(post)) > MAX_MESSAGE_CHARS:      # Telegram would refuse it; a cut would lose its last line
                         raise DraftFailed(TOO_LONG, passing=True)
+    except ReaderRefused as exc:
+        state.save(rival_id, pmid, status="failed", error=str(exc))
+        log.warning("the reader refused a watch draft: %s", exc)
+        return "refused"
     except DraftFailed as exc:
         again = exc.passing and int(row["attempts"]) < MAX_ATTEMPTS
         state.save(rival_id, pmid, status="waiting" if again else "failed", error=str(exc))
@@ -398,16 +441,21 @@ def tell_one(state: Any, notifier: Notifier, row: dict) -> bool:
 def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, str]] | None = call_drafter,
         clock: Callable[[], float] = time.monotonic) -> str:
     """Drafts the reviews that wait, for ``BUDGET_S`` seconds at most (``drafter`` None: the reader cannot be
-    reached from this run, they wait), then tells the drafts not told yet. What was done, in words: counts only."""
+    reached from this run, they wait), then tells the drafts not told yet. What was done, in words: counts only.
+
+    A refused request is tried on the next review too. ``REFUSED_STOP`` in a row, or a run that read nothing, is
+    the reader refusing the run: it takes no more, and those reviews wait again with no attempt spent."""
     counts = {"post": 0, "nothing": 0, "waiting": 0, "failed": 0}
     started, left = clock(), 0
     state.give_up_stale()
+    refused: list[tuple[str, str]] = []           # refused one after the other, nothing read since
+    stopped = False
 
     def in_time() -> bool:
         return clock() - started <= BUDGET_S
 
     for rival_id, pmid in (state.waiting() if drafter is not None else []):
-        if not in_time():          # out of time: untouched, it is the next run's
+        if stopped or not in_time():              # refused or out of time: untouched, it is the next run's
             left += 1
             continue
         try:
@@ -420,8 +468,26 @@ def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, 
                     status = "failed"
             except Exception as again:  # noqa: BLE001 - give_up_stale() marks it on a later run
                 log.error("a watch draft could not be marked failed (%s)", type(again).__name__)
-        if status in counts:
+        if status == "refused":
+            refused.append((rival_id, pmid))
+            stopped = len(refused) >= REFUSED_STOP
+        elif status in ("post", "nothing"):       # the reader takes requests: what it refused before was the review's
+            counts["failed"] += len(refused)
+            refused = []
             counts[status] += 1
+        elif status in counts:
+            counts[status] += 1
+    back = 0
+    if refused and (stopped or counts["post"] + counts["nothing"] == 0):     # the run's fault, not these reviews'
+        for key in refused:
+            try:
+                state.give_back(*key)
+                back += 1
+            except Exception as exc:  # noqa: BLE001 - it stays failed, and the others are still put back
+                log.error("a refused review could not be put back (%s)", type(exc).__name__)
+                counts["failed"] += 1
+    else:
+        counts["failed"] += len(refused)
     told = 0
     for row in state.untold()[:TELL_MAX]:
         try:
@@ -433,6 +499,7 @@ def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, 
             f"{told} draft{'' if told == 1 else 's'} told"
             + (f", {counts['waiting']} to try again" if counts["waiting"] else "")
             + (f", {counts['failed']} failed" if counts["failed"] else "")
+            + (f", {REFUSED_RUN}: {back} put back to wait" if back else "")
             + (f", {left} left for the next run" if left else ""))
 
 
@@ -462,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         db.close()
     print("watch drafts:", words)
+    if REFUSED_RUN in words:                      # a green run that drafted nothing says so on its own page
+        print("::warning::The reader refused the product watch requests; its reason is in this step's log.")
     return 0
 
 
