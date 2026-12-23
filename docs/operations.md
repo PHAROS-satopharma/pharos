@@ -13,7 +13,7 @@ marked Cairo. Cairo is UTC+2 in winter and UTC+3 in summer.
 | `collect.yml`, schedule **literature** | 10:41, 18:41 and 22:41 | The daily run's drug classes, NCBI literature (the enabled sources of kind literature) and up to 15 minutes of the check of the past again, so a new ingredient is ready within hours rather than after the night (owner, 6 Nov 2026); a few minutes when nothing is waiting |
 | `label-watch.yml` | Monday 03:23 | SPC / label watch: one job per label source, all at once, each with 330 minutes (13 Nov 2026) |
 | `collect.yml`, schedule **monthly** | the 1st, 01:41 | Monthly sources |
-| `trials.yml` | Wednesday 04:11 | Clinical trials of the watched ingredients from ClinicalTrials.gov (`collectors/trials.py`); only new or updated studies are fetched |
+| `trials.yml` | Wednesday 04:11 | Clinical trials of the watched ingredients from ClinicalTrials.gov (`collectors/trials.py`); only new or updated studies are fetched. Then the product watch lane's own readers (`collectors/product_watch.py`): LiverTox and the FDA's food and supplement reports, seconds a week |
 | `report.yml` | Sunday, 05:00 Cairo | Weekly report (XLSX + PDF) for the week that has just ended, Sunday to Saturday |
 | `report.yml` | Every day, 07:00 Cairo | Daily report (XLSX + PDF) of the day before, Cairo midnight to midnight |
 | `db-backup.yml`, backup | nightly 00:13 | `pg_dump` → gzip → age → R2 `backups/<date>.sql.gz.age` (plain `.sql.gz` with a warning while `BACKUP_AGE_RECIPIENT` is unset) |
@@ -1303,6 +1303,51 @@ ingredient, from ClinicalTrials.gov, the registry of the U.S. National Library o
   searched, 25 studies fetched, 310 unchanged"), never an ingredient, a sponsor or a request address. A run in
   which every search failed ends red; one ingredient's failed search is counted ("1 to try again"), changes nothing
   for that ingredient, and is tried again the next week.
+
+## The product watch lane
+
+The owner's decision (23 December 2026): an ingredient of one of the company's food supplements, Garcinia
+cambogia, is watched in PHAROS without being pharmacovigilance. Migration 0117 adds `ingredient.lane`: `pv` (every
+ingredient before it, and the default) or `watch`.
+
+- **What is the same.** A watch ingredient's names are matched in every authority's notices, in the check of the
+  past, on PubMed, PubMed Central and Europe PMC (12 months back first, kept as history) and on ClinicalTrials.gov,
+  by the same runs as every ingredient. Its screen on the Ingredients page shows all of it.
+- **Telegram.** "Every ingredient" means every pharmacovigilance ingredient. A notice whose ingredients are all in
+  the watch lane goes only to the people subscribed to one of them **by name** (*People* or *My account* →
+  *Ingredient notices* → choose it), headed *product watch · new notice*. A notice that also names a
+  pharmacovigilance ingredient is pharmacovigilance's notice as before. A new paper that names only watch
+  ingredients is sent at once to the same people, headed *product watch · new study*: the lane's people asked to
+  hear of every study. It is never in the daily message's *Possible case reports*, which starts the 15-day date.
+- **Reports.** The daily and weekly reports list no watch ingredient, the monthly format lists none of its notices,
+  and the whole-period count of the literature references leaves its own searches out. In *Everything new per
+  authority* an item is marked as naming one of ours only for a pharmacovigilance ingredient or a class.
+- **No decision, so no clock.** `review_event` refuses a decision on a notice of the watch lane ("This notice
+  belongs to the product watch, not to pharmacovigilance: it takes no decision."), and the screen offers none. The
+  five-day clock, the signal steps and the proposed deviations all start from a decision, so none of them can ever
+  hold a watch notice.
+- **Cases and packs.** The case reader never matches a watch ingredient, and it is not offered for a case or a
+  pack.
+- **Its own readers** (`collectors/product_watch.py`, the last step of *PHAROS clinical trials*, weekly). What they
+  find is kept in the lane's own tables (`watch_search`, `watch_reference`, `watch_report`) and is no source of
+  the reports:
+  - *LiverTox*, the US National Institutes of Health's reference on liver injury from drugs and supplements. Its
+    website answers a script with a bot check, so the chapter is read from its PubMed book record (E-utilities):
+    the chapter's accession, title and `ContributionDate`, the day it was last updated (Garcinia Cambogia,
+    NBK548087: 13 February 2019, read 23 December 2026). A later date is told on Telegram with the link.
+  - *The FDA's adverse event reports for food and supplements* (CAERS, openFDA `food/event`): the reports whose
+    product names carry one of the ingredient's English names (102 for Garcinia on 23 December 2026, the newest
+    from January 2023). A report number not kept yet is told on Telegram, with its outcome, products and
+    reactions as published; the reporter's age and sex are not kept. The message says a report is a suspicion
+    somebody filed, not a proven effect.
+  - The first read of each is its baseline and is told to nobody. A message Telegram refused, or one nobody was
+    subscribed to receive, is told by the next run. The log prints counts only; a run in which every read failed
+    ends red.
+- **Not read.** The fact sheets of the NIH Office of Dietary Supplements: its website refuses every automated
+  reader with a bot check (23 December 2026), which is never bypassed.
+- **Adding or moving an ingredient.** The lane is set by a migration, never on a screen, so nobody puts an
+  ingredient in it or takes one out by accident: `update ingredient set lane = 'watch' where …`, with a
+  subscription for each person who should hear of it. *Add an ingredient* always makes a pharmacovigilance one.
 
 ## Quality: deviations, audits and CAPA
 

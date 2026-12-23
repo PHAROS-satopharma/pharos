@@ -692,3 +692,76 @@ def test_a_refused_new_items_message_is_tried_again_for_who_missed_it(monkeypatc
     assert later.new_items_digest_if_due() == 1              # p1 now; p2 is not sent it twice
     assert [c for c, _ in tg.messages] == [222, 111]
     assert later.new_items_digest_if_due() == 0
+
+
+# ───────────────────────────── the product watch lane (0117) ─────────────────────────────
+def store_with_watch_lane() -> tuple[MemoryStore, str, str]:
+    """The notice and the paper above, now on Garcinia in the watch lane. p1 is subscribed to lornoxicam by name
+    and takes the class digest, p2 (the QPPV's kind of subscription) to every ingredient, p4 to Garcinia by name."""
+    s, notice, paper = store_with_case_report()
+    s.ingredient["ing-w"] = {"inn_en": "Garcinia cambogia", "active": True, "lane": "watch"}
+    s.issue_ingredient[:] = [(i, "ing-w") for i, _ in s.issue_ingredient]
+    s.person["p4"] = {"id": "p4", "full_name": "Product Owner", "telegram_chat_id": 444, "role": "admin",
+                      "active": True}
+    s.subscription.append({"person_id": "p4", "kind": "ingredient", "ingredient_id": "ing-w"})
+    return s, notice, paper
+
+
+def test_a_watch_lane_notice_reaches_only_who_subscribed_to_it_by_name():
+    s, notice, _ = store_with_watch_lane()
+    n = Notifier(s, s.settings(), telegram=ExplodingTelegram())
+    assert n.issue_alert(notice) == 1
+    (row,) = s.notification
+    assert row["person_id"] == "p4"                      # never p2, who is subscribed to "every ingredient"
+    assert row["summary"].startswith("<b>PHAROS</b> · product watch · new notice")
+    assert "<b>Garcinia cambogia</b>" in row["summary"]
+    assert [p["person_id"] for p in s.subscribers("ingredient", ["ing-1"])] == ["p1", "p2"]   # as before
+
+
+def test_a_notice_that_also_names_a_pharmacovigilance_ingredient_stays_pharmacovigilances():
+    s, notice, _ = store_with_watch_lane()
+    s.add_issue_ingredients(notice, ["ing-1"])
+    n = Notifier(s, s.settings(), telegram=ExplodingTelegram())
+    assert n.issue_alert(notice) == 3
+    assert {r["person_id"] for r in s.notification} == {"p1", "p2", "p4"}
+    assert all(r["summary"].startswith("<b>PHAROS</b> · new notice") for r in s.notification)
+
+
+def test_a_watch_lane_paper_is_told_at_once_as_a_study_and_is_no_case_for_the_daily_message():
+    s, _, paper = store_with_watch_lane()
+    n = Notifier(s, s.settings(), telegram=ExplodingTelegram(), now=lambda: NINE_TEN)
+    assert n.issue_alert(paper) == 1
+    (row,) = s.notification
+    assert row["person_id"] == "p4" and row["kind"] == "immediate"
+    assert row["summary"].startswith("<b>PHAROS</b> · product watch · new study")
+    assert "Lornoxicam after knee surgery" in row["summary"]
+    # The paper is flagged a case report, yet it never reaches the class digest's "Possible case reports":
+    # that block starts pharmacovigilance's 15-day clock.
+    assert s.case_report_papers_since(NINE_TEN - timedelta(days=1)) == []
+    assert n.digest_if_due() == 0
+    assert [r["kind"] for r in s.notification] == ["immediate"]
+
+
+def test_a_watch_lane_paper_in_history_is_never_told():
+    s, _, paper = store_with_watch_lane()
+    s.issue[paper]["is_backfill"] = True                 # a search's first look-back of 12 months
+    assert Notifier(s, s.settings(), telegram=ExplodingTelegram()).issue_alert(paper) == 0
+    assert s.notification == []
+
+
+def test_a_readers_message_goes_to_the_named_subscribers_and_says_whether_it_arrived(monkeypatch):
+    s, _, _ = store_with_watch_lane()
+    dry = Notifier(s, s.settings(), telegram=ExplodingTelegram())
+    assert dry.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 1       # a dry run counts
+    assert [(r["person_id"], r["issue_id"], r["dry_run"]) for r in s.notification] == [("p4", None, True)]
+    assert dry.watch_message("ing-1", "x") == 2                                   # p1 by name, p2 by "every"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token-not-real")
+
+    class Refusing(RecordingTelegram):
+        def send_message(self, chat_id: int, text: str) -> int:
+            from collectors.alerts import TelegramError
+            raise TelegramError("sendMessage: Forbidden: bot was blocked by the user")
+
+    live = Notifier(s, {**s.settings(), "telegram_dry_run": False}, telegram=Refusing())
+    assert live.watch_message("ing-w", "y") == 0                                  # refused: the caller tries again
+    assert s.notification[-1]["error"]

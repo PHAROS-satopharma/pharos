@@ -316,7 +316,32 @@ class Store:
 
     def active_ingredients(self) -> list[dict]:
         return self.db.fetchall(
-            "select id, inn_en, atc_code from ingredient where active order by inn_en")
+            "select id, inn_en, atc_code, lane from ingredient where active order by inn_en")
+
+    def watch_ingredient_ids(self) -> set[str]:
+        """The active ingredients of the product watch lane (ingredient.lane = 'watch', migration 0117): watched
+        for a product's own people, outside pharmacovigilance. Their notices and papers reach only the people
+        subscribed to them by name."""
+        rows = self.db.fetchall("select id from ingredient where active and lane = 'watch'")
+        return {str(r["id"]) for r in rows}
+
+    def watch_names(self, lang: str = "en") -> dict[str, list[str]]:
+        """Each product watch ingredient's names in ``lang`` that a reader may search a source for, by its English
+        name: the name itself first, then its other names matched as words (kind inn, salt or synonym, mode
+        stem), as literature_names() gives them. Only the product watch readers call it."""
+        rows = self.db.fetchall(
+            """select i.inn_en, t.term
+                 from ingredient i
+                 left join ingredient_term t on t.ingredient_id = i.id and t.lang = %(l)s
+                      and t.kind in ('inn', 'salt', 'synonym') and t.mode = 'stem'
+                where i.active and i.lane = 'watch'
+                order by i.inn_en, lower(t.term)""", {"l": lang})
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            names = out.setdefault(r["inn_en"], [r["inn_en"]])
+            if r["term"] and r["term"].lower() not in {n.lower() for n in names}:
+                names.append(r["term"])
+        return out
 
     def class_words(self, lang: str = "en") -> dict[str, list[str]]:
         """Each active ingredient's words of the drug classes it searches in the literature (links enabled and
@@ -471,6 +496,10 @@ class Store:
             """select url, filename, r2_key, mime, bytes from attachment
                 where document_id = %(d)s order by bytes nulls last""", {"d": row["document_id"]})
         row["ingredients"] = row.get("ingredients") or []
+        # every ingredient it names is in the product watch lane (0117): never pharmacovigilance's notice
+        lanes = self.db.fetchall(
+            "select lane from ingredient where id = any(%(ids)s::uuid[])", {"ids": row["ingredient_ids"]})
+        row["watch_only"] = bool(lanes) and all(r["lane"] == "watch" for r in lanes)
         return row
 
     def subscribers(self, kind: str, ingredient_ids: Iterable[str] | None = None) -> list[dict]:
@@ -480,7 +509,13 @@ class Store:
                   where s.kind = %(k)s and p.active and p.telegram_chat_id is not null"""
         params: dict[str, Any] = {"k": kind}
         if kind == "ingredient":
-            sql += " and (s.ingredient_id is null or s.ingredient_id = any(%(ids)s::uuid[]))"
+            # "Every ingredient" (ingredient_id null) is every pharmacovigilance ingredient: a notice whose
+            # ingredients are all in the product watch lane (0117) reaches only who subscribed to one by name.
+            sql += """ and (s.ingredient_id = any(%(ids)s::uuid[])
+                            or (s.ingredient_id is null
+                                and (not exists (select 1 from ingredient g where g.id = any(%(ids)s::uuid[]))
+                                     or exists (select 1 from ingredient g
+                                                 where g.id = any(%(ids)s::uuid[]) and g.lane <> 'watch'))))"""
             params["ids"] = ids
         if kind == "admin_health":
             sql += " and p.role = 'admin'"
@@ -797,6 +832,10 @@ class Store:
                 where (i.doc_type = 'literature' or s.kind = 'literature')
                   and not i.class_only and not i.is_backfill
                   and (i.created_at > %(s)s or i.current_since > %(s)s)
+                  -- a product watch ingredient's paper (0117) is no case for pharmacovigilance's daily message
+                  and (not exists (select 1 from issue_ingredient ii where ii.issue_id = i.id)
+                       or exists (select 1 from issue_ingredient ii join ingredient g on g.id = ii.ingredient_id
+                                   where ii.issue_id = i.id and g.lane <> 'watch'))
                   and (d.structured -> 'case_report' is not null and d.structured -> 'case_report' <> 'null'::jsonb
                        or d.structured -> 'case_report' is null
                           and (coalesce(d.structured -> 'pubtype', '[]'::jsonb) ? 'Case Reports'

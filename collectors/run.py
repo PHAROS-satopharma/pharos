@@ -134,6 +134,8 @@ class Runner:
         self.backfill = backfill
         self.matcher = matcher if matcher is not None else Matcher(store.load_terms())
         self.class_ingredients = store.class_ingredients()
+        # the product watch lane (0117): its papers are told at once, to who subscribed to the ingredient
+        self.watch_lane = set(store.watch_ingredient_ids())
         self.load_parser = parser_loader
         self.backfill_start = bf.cutoff(settings)
         self.summary = bf.BackfillSummary(self.backfill_start)
@@ -276,10 +278,12 @@ class Runner:
         if result.created:
             stats.issues_created += 1
             self.issues_created += 1
-        # papers are read on the Ingredients screen and in the weekly report, never on Telegram
+        # papers are read on the Ingredients screen and in the weekly report, never on Telegram; a paper that
+        # names only product watch ingredients (0117) is the exception, told to who subscribed to them
         paper = src.kind == "literature" or item.doc_type == "literature"
+        watch_only = bool(ingredients) and ingredients <= self.watch_lane
         if (result.created or result.alert) and not is_backfill and not dm.class_only and dm.has_high \
-                and not paper:
+                and (not paper or watch_only):
             stats.alerts.append(result.issue_id)
 
     def _country(self, regulator_id: str) -> str | None:

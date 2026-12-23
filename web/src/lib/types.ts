@@ -127,6 +127,8 @@ export interface Ingredient {
   wikidata_qid: string | null;
   rxcui: string | null;
   active: boolean;
+  /** 'watch': the product watch lane (migration 0117), outside pharmacovigilance's Telegram, reports and clock. */
+  lane: 'pv' | 'watch';
   confirmed_by: string | null;
   confirmed_at: string | null;
   created_at: string;

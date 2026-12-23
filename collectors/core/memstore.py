@@ -270,6 +270,23 @@ class MemoryStore:
     def active_ingredients(self) -> list[dict]:
         return [dict(r, id=i) for i, r in self.ingredient.items() if r.get("active", True)]
 
+    def _watch(self, ingredient_id: str | None) -> bool:
+        """The ingredient is in the product watch lane (ingredient.lane = 'watch', 0117)."""
+        return (self.ingredient.get(ingredient_id or "") or {}).get("lane", "pv") == "watch"
+
+    def watch_ingredient_ids(self) -> set[str]:
+        return {i for i, r in self.ingredient.items() if r.get("active", True) and self._watch(i)}
+
+    def watch_names(self, lang: str = "en") -> dict[str, list[str]]:
+        """As Store.watch_names: the name first, then the other names literature_names() gives."""
+        others = self.literature_names(lang)
+        out: dict[str, list[str]] = {}
+        for i in sorted(self.watch_ingredient_ids(), key=lambda x: self.ingredient[x]["inn_en"]):
+            name = self.ingredient[i]["inn_en"]
+            names = out.setdefault(name, [name])
+            names += [t for t in others.get(name, []) if t.lower() not in {n.lower() for n in names}]
+        return out
+
     def class_in_literature(self, ingredient_id: str, class_id: str) -> bool:
         """Whether the class's English words are also searched on PubMed and PMC (ingredient_class.literature)."""
         return bool(self.ingredient_class_state.get((ingredient_id, class_id), {}).get("literature", True))
@@ -409,6 +426,7 @@ class MemoryStore:
         return {**iss, "document_id": d["id"], "url": d["url"], "title_orig": d["title_orig"],
                 "lang": d.get("lang"), "country_name": reg.get("country_name"),
                 "regulator_name": reg.get("name"), "source_kind": src.get("kind"), "ingredient_ids": ing_ids,
+                "watch_only": bool(ing_ids) and all(self._watch(g) for g in ing_ids),
                 "ingredients": sorted(self.ingredient[g]["inn_en"] for g in ing_ids
                                       if g in self.ingredient),
                 "attachments": [a for a in self.attachment.values() if a["document_id"] == d["id"]]}
@@ -421,6 +439,11 @@ class MemoryStore:
             if s["kind"] != kind or not p or not p.get("active", True) or not p.get("telegram_chat_id"):
                 continue
             if kind == "ingredient" and s.get("ingredient_id") not in (None, *ids):
+                continue
+            # "every ingredient" is every pharmacovigilance ingredient: never a product watch notice (0117)
+            known = [g for g in ids if g in self.ingredient]
+            if (kind == "ingredient" and s.get("ingredient_id") is None and known
+                    and all(self._watch(g) for g in known)):
                 continue
             if kind == "admin_health" and p.get("role") != "admin":
                 continue
@@ -677,6 +700,8 @@ class MemoryStore:
             if (paper(r) and not r["class_only"] and not r["is_backfill"] and flagged(d)
                     and (r["created_at"] > since or (r.get("current_since") or r["created_at"]) > since)):
                 ing_ids = [g for x, g in self.issue_ingredient if x == i]
+                if ing_ids and all(self._watch(g) for g in ing_ids):
+                    continue        # a product watch paper is no case for pharmacovigilance's daily message
                 names = sorted(self.ingredient.get(g, {}).get("inn_en") or g for g in ing_ids)
                 rows.append((r.get("current_since") or r["created_at"], i, {
                     "id": i, "title_orig": d.get("title_orig"), "journal": (d.get("structured") or {}).get("journal"),

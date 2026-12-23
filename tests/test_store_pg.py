@@ -933,3 +933,99 @@ def test_the_store_runs_the_finder_of_proposed_deviations_and_counts_those_waiti
     store.find_deviation_proposals(day)
     assert store.find_deviation_proposals(day) == 0, "a second run the same day proposes nothing new"
     assert store.deviation_proposals_waiting() >= 0
+
+
+# ───────────────────────────── the product watch lane (0117) ─────────────────────────────
+
+def _watch_ingredient(store: Store, tag: str) -> str:
+    row = store.db.fetchone("insert into ingredient (inn_en, lane) values (%(n)s, 'watch') returning id",
+                            {"n": f"watchberry-{tag}"})
+    return str(row["id"])
+
+
+def test_every_ingredient_is_every_pharmacovigilance_ingredient(store, tag):
+    """0117: "every ingredient" never covers a notice whose ingredients are all in the watch lane."""
+    pv = _ingredient(store, tag)
+    watch = _watch_ingredient(store, tag)
+    every = _person(store, tag, "Every", role="admin")
+    named = _person(store, tag, "Named")
+    for person, ingredient in ((every, None), (named, watch)):
+        store.db.execute("insert into subscription (person_id, kind, ingredient_id) values (%(p)s, 'ingredient', %(i)s)",
+                         {"p": person, "i": ingredient})
+    mine = {every, named}
+
+    def ids(rows):
+        return {r["person_id"] for r in rows} & mine
+
+    assert ids(store.subscribers("ingredient", [watch])) == {named}          # the lane's own people only
+    assert ids(store.subscribers("ingredient", [pv])) == {every}             # as before
+    assert ids(store.subscribers("ingredient", [watch, pv])) == {every, named}   # it also names one of hers
+    assert ids(store.subscribers("ingredient", [])) == {every}               # no ingredient: as before
+    assert watch in store.watch_ingredient_ids() and pv not in store.watch_ingredient_ids()
+    assert {r["lane"] for r in store.active_ingredients() if str(r["id"]) in (pv, watch)} == {"pv", "watch"}
+
+
+def test_a_watch_lane_notice_is_told_apart_and_its_paper_is_no_case_report(store, tag):
+    src = _source(store, tag)
+    store.db.execute("update source set kind = 'literature' where id = %(s)s", {"s": src.id})
+    pv = _ingredient(store, tag)
+    watch = _watch_ingredient(store, tag)
+    issues = {}
+    for name, ingredients in (("watch", [watch]), ("pv", [pv]), ("both", [watch, pv])):
+        doc = store.insert_document(_doc(src.id, f"pw-{name}-{tag}", doc_type="literature",
+                                         structured={"case_report": {"reason": "pubtype"}}))
+        issue = store.create_issue(doc_type="literature", title=name, anchor_document_id=doc,
+                                   first_date=date(2026, 12, 1), class_only=False, is_backfill=False)
+        store.link_document(issue, doc, link="anchor", method="auto", score=None)
+        store.add_issue_ingredients(issue, ingredients)
+        issues[name] = issue
+    assert [store.issue_for_alert(issues[n])["watch_only"] for n in ("watch", "pv", "both")] == [True, False, False]
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    cases = {p["id"] for p in store.case_report_papers_since(since)} & set(issues.values())
+    assert cases == {issues["pv"], issues["both"]}       # the watch paper starts nobody's 15-day clock
+
+
+def test_the_watch_names_are_the_name_first_then_its_other_names(store, tag):
+    watch = _watch_ingredient(store, tag)
+    _ingredient(store, tag)
+    for term, kind, mode, lang in (("hydroxy-" + tag, "synonym", "stem", "en"), (f"watchberry-{tag}", "inn", "stem", "en"),
+                                   ("BRAND" + tag, "brand", "exact", "en"), ("fruit-" + tag, "synonym", "stem", "fr")):
+        store.db.execute(
+            """insert into ingredient_term (ingredient_id, lang, term, kind, mode)
+               values (%(i)s, %(l)s, %(t)s, %(k)s::term_kind, %(m)s::match_mode)""",
+            {"i": watch, "l": lang, "t": term, "k": kind, "m": mode})
+    names = store.watch_names("en")
+    assert names[f"watchberry-{tag}"] == [f"watchberry-{tag}", "hydroxy-" + tag]   # no brand, no other language
+    assert f"testamine-{tag}" not in names                                          # pharmacovigilance's is not read
+
+
+def test_the_lane_readers_tables_keep_a_baseline_and_what_was_told(store, tag):
+    from collectors.product_watch import State
+
+    watch = _watch_ingredient(store, tag)
+    state = State(store.db)
+    assert not state.searched(watch, "caers")
+    state.mark_searched(watch, "caers", ["a", "b"], 2)
+    state.mark_searched(watch, "caers", ["a"], 3)                          # a second read replaces the first
+    assert state.searched(watch, "caers") and not state.searched(watch, "livertox")
+    chapter = {"ref": "livertox:NBK1", "title": "Watchberry", "url": "https://www.ncbi.nlm.nih.gov/books/NBK1/",
+               "updated_on": date(2019, 2, 13)}
+    assert state.reference(watch, chapter["ref"]) is None
+    state.save_reference(watch, chapter, date(2019, 2, 13))
+    state.save_reference(watch, {**chapter, "updated_on": date(2027, 1, 20)}, None)   # told_on is kept
+    kept = state.reference(watch, chapter["ref"])
+    assert (kept["updated_on"], kept["told_on"]) == (date(2027, 1, 20), date(2019, 2, 13))
+    state.reference_told(watch, chapter["ref"], date(2027, 1, 20))
+    assert state.reference(watch, chapter["ref"])["told_on"] == date(2027, 1, 20)
+    old = {"report_number": f"OLD-{tag}", "created_on": date(2023, 1, 5), "products": ["P"], "reactions": ["NAUSEA"],
+           "outcomes": ["Hospitalization"]}
+    new = {**old, "report_number": f"NEW-{tag}", "created_on": date(2027, 1, 9)}
+    late = {**old, "report_number": f"NEWER-{tag}", "created_on": None, "products": []}
+    state.add_reports(watch, [old], baseline=True)
+    state.add_reports(watch, [new, late, old], baseline=False)             # the one kept already stays a baseline
+    assert state.known_reports(watch) == {old["report_number"], new["report_number"], late["report_number"]}
+    waiting = state.untold_reports(watch)
+    assert [r["report_number"] for r in waiting] == [new["report_number"], late["report_number"]]
+    assert waiting[0]["reactions"] == ["NAUSEA"] and waiting[0]["created_on"] == date(2027, 1, 9)
+    state.reports_told(watch, [new["report_number"]])
+    assert [r["report_number"] for r in state.untold_reports(watch)] == [late["report_number"]]

@@ -25,8 +25,11 @@ FIX = Path(__file__).resolve().parent / "fixtures"
 PSUSA = json.loads((FIX / "ema-psusa/psusa-slice.json").read_text(encoding="utf-8"))
 _, SOURCES, _ = load_catalogue()
 CFG = {s.id: s for s in SOURCES}
-# Detail pages are not part of this test: the rows themselves are matched.
-SRC = dataclasses.replace(CFG["ema-psusa"], options={**CFG["ema-psusa"].options, "detail": "never"})
+# Detail pages are not part of this test: the rows themselves are matched. The saved rows end on 30 Oct 2026, so
+# the "no new notice for 45 days" rule is switched off here: from 15 Dec 2026 it sent a source-health message in
+# every test that reads them, and two tests that expect no message failed on the calendar alone.
+SRC = dataclasses.replace(CFG["ema-psusa"], expected_max_gap_days=36_500,
+                          options={**CFG["ema-psusa"].options, "detail": "never"})
 
 
 class ExplodingTelegram:
@@ -534,3 +537,30 @@ def test_run_stays_green_when_one_of_three_sources_fails(tmp_path, monkeypatch, 
     monkeypatch.setattr(runner, "run_source", lambda src: SourceStats(failed=src.id != "src-0"))
     assert runner.run(srcs) is False                              # two of three: the run fails
     ctx.close()
+
+
+def test_a_paper_is_queued_for_telegram_only_in_the_product_watch_lane(tmp_path):
+    """0117: a paper never goes on Telegram, except one that names only ingredients of the watch lane, which is
+    told at once to who subscribed to the ingredient by name."""
+    paper_src = dataclasses.replace(SRC, kind="literature")
+    told = {}
+    for lane in ("pv", "watch"):
+        server = Server()
+        store, ctx, runner, ing_id = setup(tmp_path / lane, server)
+        store.source["ema-psusa"]["kind"] = "literature"
+        store.ingredient[ing_id]["lane"] = lane
+        runner = Runner(store, ctx, runner.notifier, runner.settings)      # the runner reads the lane once
+        runner.run_source(paper_src)                                       # the seed
+        fresh = copy.deepcopy(PSUSA)
+        row = copy.deepcopy(next(r for r in PSUSA["data"] if r["procedure_number"] == "PSUSA/00001911/202412"))
+        row["procedure_number"] = "PSUSA/00001911/202612"
+        row["first_published_date"] = date.today().strftime("%d/%m/%Y")
+        fresh["data"].insert(0, row)
+        server.reply = (200, json.dumps(fresh).encode(), "application/json")
+        stats = runner.run_source(paper_src)
+        assert (stats.new, stats.matched) == (1, 1), lane
+        told[lane] = (len(stats.alerts), [n["summary"].splitlines()[0] for n in store.notification
+                                          if n["kind"] == "immediate"])
+        ctx.close()
+    assert told["pv"] == (0, [])                                           # as before: read in the app only
+    assert told["watch"] == (1, ["<b>PHAROS</b> · product watch · new study"])

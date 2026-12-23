@@ -60,8 +60,9 @@ export function useIngredients() {
   return useQuery({
     queryKey: ['cases', 'ingredients'],
     queryFn: async () =>
+      // a case is pharmacovigilance's: an ingredient of the product watch lane (0117) is never one of its choices
       unwrap<{ id: string; inn_en: string }[]>(
-        await supabase.from('ingredient').select('id, inn_en').eq('active', true).order('inn_en'),
+        await supabase.from('ingredient').select('id, inn_en').eq('active', true).neq('lane', 'watch').order('inn_en'),
       ),
     staleTime: 5 * 60 * 1000,
   });
