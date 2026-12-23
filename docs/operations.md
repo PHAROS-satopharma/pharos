@@ -1383,6 +1383,15 @@ ingredient before it, and the default) or `watch`.
     the reader again; a reader that cannot be reached is tried three times. A run takes no new review after six
     minutes and one request waits two minutes at most, so the step ends inside its ten minutes and never turns a
     collection red; what is left is drafted by the next run.
+  - *A request the reader refuses* (an HTTP 4xx, before anything is read) is the request's fault or the account's,
+    never the review's. The run tries the next review; at the second refusal in a row, or when it read nothing at
+    all, it stops, puts those reviews back to wait with no attempt spent, and leaves a warning on the run's page.
+    The step's log gives the reader's own reason (its error type and message, 200 characters at most, nothing of
+    the review), and the same reason stays on the review until its draft is made. A lone refusal in a run that
+    read other reviews is that review's own: it fails, with the reason. A busy or broken reader (429 or any 5xx)
+    is not a refusal and is tried again. On 23 December 2026 the first run had all 25 of its requests refused with
+    HTTP 400 after a sign-in that worked, failed every review for good and kept only the status code, so the
+    reason could not be read; migration 0119 put those reviews back.
   - **Nothing is published from PHAROS.** A draft is a message; a person checks it against the paper and decides.
   - *Adding or changing* a rival ingredient, the product's fixed line or a refused word is a migration, like the
     lane itself.

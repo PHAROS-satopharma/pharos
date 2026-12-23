@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import anthropic
+import httpx2
 import pytest
 
 from collectors import product_watch as pw
@@ -71,6 +73,11 @@ class MemoryState:
                 for r in self.rows.values()
                 if r["status"] == "ready" and r.get("verdict") == "post"
                 and (r["told_at"] is None or (r["post_ar"] and r["post_told_at"] is None))]
+
+    def give_back(self, rival_id, pmid):
+        row = self.rows[(rival_id, pmid)]
+        if row["status"] == "failed":
+            row.update(status="waiting", attempts=max(row["attempts"] - 1, 0))
 
     def told(self, rival_id, pmid, what):
         self.rows[(rival_id, pmid)]["told_at" if what == "reading" else "post_told_at"] = "now"
@@ -157,6 +164,123 @@ def test_an_answer_that_cannot_be_used_is_a_failure(answer, stop, passing):
     with pytest.raises(wd.DraftFailed) as e:
         wd.call_drafter("facts", client=SimpleNamespace(messages=FakeMessages(answer, stop)))
     assert e.value.passing is passing and str(e.value)
+
+
+# ───────────────────────────── a request the reader refuses ─────────────────────────────
+def answering(status: int, body, sent: list | None = None):
+    """The real library with the service's answer stubbed: what it sends is kept, and nothing reaches Anthropic."""
+    def answer(request):
+        if sent is not None:
+            sent.append(json.loads(request.content))
+        return httpx2.Response(status, json=body) if isinstance(body, dict) else httpx2.Response(status, text=body)
+
+    return anthropic.Anthropic(api_key="not-a-key", max_retries=0,
+                               http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(answer)))
+
+
+SAID = {"type": "error", "request_id": "req_1",
+        "error": {"type": "invalid_request_error", "message": "The service's own words,\n on two lines. " + "x" * 400}}
+
+
+def test_a_refused_request_keeps_the_readers_own_reason():
+    sent: list = []
+    with pytest.raises(wd.ReaderRefused) as e:
+        wd.call_drafter("facts", client=answering(400, SAID, sent))
+    head = "The reader refused the request (HTTP 400): "
+    assert str(e.value).startswith(head + "invalid_request_error: The service's own words, on two lines. xxx")
+    assert len(str(e.value)) == len(head) + wd.REASON_MAX and e.value.passing is False
+    # what left for the service: the request and nothing beside it (23 Dec 2026: all 25 were refused, reason unkept)
+    assert sorted(sent[0]) == ["max_tokens", "messages", "model", "output_config", "system"]
+    assert sent[0]["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": wd.SCHEMA}}
+    with pytest.raises(wd.ReaderRefused, match=r"\(HTTP 403\): \S"):          # an answer that is not JSON still says why
+        wd.call_drafter("facts", client=answering(403, "<html>forbidden</html>"))
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, 504, 529])
+def test_a_busy_or_broken_reader_is_tried_again_and_is_not_a_refusal(status):
+    with pytest.raises(wd.DraftFailed) as e:
+        wd.call_drafter("facts", client=answering(status, SAID))
+    assert e.value.passing is True and not isinstance(e.value, wd.ReaderRefused)
+
+
+def refuses(unless=lambda text: False):
+    """A reader that refuses every request but those ``unless`` picks, and keeps what it was asked."""
+    asked: list = []
+
+    def drafter(text):
+        asked.append(text)
+        if unless(text):
+            return dict(ANSWER), "claude-opus-5-5"
+        raise wd.ReaderRefused("The reader refused the request (HTTP 400): invalid_request_error: no")
+
+    drafter.asked = asked
+    return drafter
+
+
+def titled(*titles):
+    return [{**REVIEW, "pmid": str(811 + k), "title": title} for k, title in enumerate(titles)]
+
+
+def test_two_refusals_in_a_row_stop_the_run_and_spend_no_attempt(caplog):
+    s, state = lane_store(), MemoryState(titled("First", "Second", "Third", "Fourth"))
+    reader = refuses()
+    assert wd.run(state, Notifier(s, s.settings()), drafter=reader) == (
+        "0 reviews read, 0 worth a post, 0 drafts told, the reader refused the requests: 2 put back to wait, "
+        "2 left for the next run")
+    assert len(reader.asked) == wd.REFUSED_STOP == 2                       # never once for every review that waits
+    assert all((r["status"], r["attempts"]) == ("waiting", 0) for r in state.rows.values())
+    assert "HTTP 400" in state.rows[("rv-1", "811")]["error"]              # the reason stays on the review
+    assert caplog.text.count("the reader refused a watch draft") == 2 and "invalid_request_error: no" in caplog.text
+    assert wd.run(state, Notifier(s, s.settings()), drafter=answers(*[ANSWER] * 4)).startswith("4 reviews read")
+    assert all(r["status"] == "ready" and r["error"] is None for r in state.rows.values())
+
+
+def test_a_reader_that_starts_refusing_mid_run_stops_it_and_what_was_read_is_kept():
+    s, state = lane_store(), MemoryState(titled("First", "Second", "Third", "Fourth"))
+    assert wd.run(state, Notifier(s, s.settings()), drafter=refuses(unless=lambda t: "Title: First" in t)) == (
+        "1 review read, 1 worth a post, 1 draft told, the reader refused the requests: 2 put back to wait, "
+        "1 left for the next run")
+    assert [(r["status"], r["attempts"]) for r in state.rows.values()] == [
+        ("ready", 1), ("waiting", 0), ("waiting", 0), ("waiting", 0)]
+
+
+def test_a_lone_refusal_is_the_reviews_own_only_when_the_run_read_others():
+    for alone in ("First", "Third"):                                       # refused before the others, or after them
+        s, state = lane_store(), MemoryState(titled("First", "Second", "Third"))
+        reader = refuses(unless=lambda t, alone=alone: f"Title: {alone}" not in t)
+        assert wd.run(state, Notifier(s, s.settings()), drafter=reader) == (
+            "2 reviews read, 2 worth a post, 2 drafts told, 1 failed")
+        (own,) = [r for r in state.rows.values() if r["title"] == alone]
+        assert (own["status"], own["attempts"]) == ("failed", 1) and "HTTP 400" in own["error"]
+
+    s, state = lane_store(), MemoryState(titled("First", "Second", "Third", "Fourth"))
+    reader = refuses(unless=lambda t: "Title: Second" in t or "Title: Fourth" in t)
+    assert wd.run(state, Notifier(s, s.settings()), drafter=reader) == (   # two refusals, a review read between them
+        "2 reviews read, 2 worth a post, 2 drafts told, 2 failed")
+    assert len(reader.asked) == 4
+
+    s, state = lane_store(), MemoryState(titled("Only"))                   # nothing says the fault is the review's
+    assert wd.run(state, Notifier(s, s.settings()), drafter=refuses()) == (
+        "0 reviews read, 0 worth a post, 0 drafts told, the reader refused the requests: 1 put back to wait")
+    assert (state.rows[("rv-1", "811")]["status"], state.rows[("rv-1", "811")]["attempts"]) == ("waiting", 0)
+
+
+def test_a_refused_run_leaves_a_warning_on_its_own_page(monkeypatch, capsys):
+    from collectors.core import claude, context, db, store
+
+    monkeypatch.setattr(wd.logging, "basicConfig", lambda **kw: None)
+    monkeypatch.setattr(context, "install_log_redaction", lambda: None)
+    monkeypatch.setattr(claude, "configured", lambda: True)
+    monkeypatch.setattr(db, "Db", lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(store, "Store", lambda db: SimpleNamespace(settings=lambda: {}))
+    monkeypatch.setattr(wd, "Notifier", lambda store, settings: None)
+    said = iter([f"0 reviews read, 0 worth a post, 0 drafts told, {wd.REFUSED_RUN}: 2 put back to wait",
+                 "3 reviews read, 1 worth a post, 1 draft told, 1 failed"])
+    monkeypatch.setattr(wd, "run", lambda state, notifier, drafter: next(said))
+    assert wd.main([]) == 0
+    assert "::warning::The reader refused the product watch requests" in capsys.readouterr().out
+    assert wd.main([]) == 0
+    assert "::warning::" not in capsys.readouterr().out
 
 
 # ───────────────────────────── the words a post never carries ─────────────────────────────
