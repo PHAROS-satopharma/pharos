@@ -44,14 +44,14 @@ day before from 07:00 Cairo), at most four times a period; the run starts within
 week or day only when it has no report yet, so GitHub's late run changes nothing and a signed week keeps its
 fingerprint. A run by hand still makes it again. Its attempts are in `ops_alert_log` (kind `report_kick`).
 
-Every run has a time budget (`PHAROS_TIME_BUDGET_MIN`, about 10 minutes under the job's timeout), and in a
+Every run has a time budget (`PHAROS_TIME_BUDGET_MIN`), and in a
 normal run one source gets at most 10 minutes (NCBI literature 15). When the budget runs out the run stops starting new notices
 and sources and ends cleanly; what is left waits for the next run, and the source checked longest ago goes
 first next time. The screening log shows "time budget reached" on a source that was cut short. A source that
 found more new items than its `max_new_items` shows "item cap reached"; the rest are read on the next run, and
 the run does not count as complete, so NCBI literature reads the same days again. A run that
 crashes is recorded as not ok. Every run except the weekly one ends with a pack asked for on Reports, when one
-waits (at most 20 minutes, see *Packs on request*): the 4h, 12h and monthly runs have 60 minutes, the daily 80.
+waits (at most 20 minutes, see *Packs on request*): the 4h, 12h and monthly runs have 95 minutes, the daily and literature runs 130, a run by hand 240.
 
 ## Actions minutes budget
 

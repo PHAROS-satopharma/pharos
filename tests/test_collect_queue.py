@@ -69,8 +69,8 @@ def test_the_readiness_timer_retries_the_slots_collect_yml_runs():
 def test_a_literature_run_the_timer_starts_gets_the_literature_timeout():
     job = _workflow("collect.yml")["jobs"]["collect"]
     timeout = job["timeout-minutes"]
-    # a literature run is the drug classes, NCBI and Europe PMC, the check of the past (15) and a pack (20): 80 minutes
-    assert "github.event.client_payload.schedule == 'literature') && 80" in timeout
+    # the sum of what the steps of a daily or literature run may take, a pack (20) last
+    assert "github.event.client_payload.schedule == 'literature') && 130" in timeout
     assert "github.event.client_payload.schedule == 'daily'" in timeout
     # the run says which slot it served, so the timer knows it started (run.schedule)
     which = next(s for s in job["steps"] if s.get("id") == "which")
