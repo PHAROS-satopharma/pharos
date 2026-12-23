@@ -353,7 +353,7 @@ fw = 34 * mm
 fh = 17 * mm
 fx = [ML, ML + fw + 8 * mm, ML + 2 * (fw + 8 * mm)]
 for x, (t1, t2) in zip(fx, [("A finding", "PHAROS shows it"), ("You read it", "open the row"),
-                            ("You decide", "record a decision")]):
+                            ("You decide", "record a decision")], strict=True):
     box(x, y, fw, fh, stroke=INK)
     c.setFillColor(INK)
     c.setFont("Serif-B", 10.4)
