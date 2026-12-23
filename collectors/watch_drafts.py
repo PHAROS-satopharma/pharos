@@ -25,6 +25,10 @@ in two messages: the reading (what the review found, why it is worth a post, wha
 then the post alone, ready to copy. A review not worth a post is kept and told to nobody. Nothing is published from
 here: a person decides.
 
+A run stops taking new reviews ``BUDGET_S`` seconds in, and one request to the reader waits ``REQUEST_S`` at most,
+so the step always ends inside its ten minutes in the collection (a step that ran out of time would turn the whole
+collection red). What is left waits for the next run, four hours later.
+
 The run's log is public: it prints counts only. The exit status is 1 only when the database cannot be reached.
 """
 
@@ -35,6 +39,7 @@ import json
 import logging
 import re
 import sys
+import time
 from typing import Any, Callable
 
 from collectors.alerts import BRAND, Notifier, esc, esc_cut
@@ -46,6 +51,8 @@ MAX_TOKENS = 3000
 MAX_ATTEMPTS = 3
 STALE = "20 minutes"          # a draft started this long ago and never finished (the run died) is taken again
 TELL_MAX = 5                  # drafts told in one run; the others go with the next runs
+BUDGET_S = 360                # a run takes no new review after this long; the step has ten minutes in all
+REQUEST_S = 120               # one request to the reader waits this long at most
 MAX_ABSTRACT = 12000          # characters of the abstract given to the reader
 
 SYSTEM = """You read the abstract of one published review about an ingredient that some food supplements for \
@@ -137,6 +144,7 @@ def call_drafter(text: str, client: Any = None) -> tuple[dict, str]:
             system=SYSTEM,
             messages=[{"role": "user", "content": text}],
             output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
+            timeout=REQUEST_S,
         )
     except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.InternalServerError) as exc:
         raise DraftFailed(f"The reader could not be reached ({type(exc).__name__}). Try again.",
@@ -355,11 +363,16 @@ def tell_one(state: Any, notifier: Notifier, row: dict) -> bool:
     return True
 
 
-def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, str]] | None = call_drafter) -> str:
-    """Drafts every review that waits (``drafter`` None: the reader cannot be reached from this run, they wait),
-    then tells the drafts not told yet. What was done, in words: counts only."""
+def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, str]] | None = call_drafter,
+        clock: Callable[[], float] = time.monotonic) -> str:
+    """Drafts the reviews that wait, for ``BUDGET_S`` seconds at most (``drafter`` None: the reader cannot be
+    reached from this run, they wait), then tells the drafts not told yet. What was done, in words: counts only."""
     counts = {"post": 0, "nothing": 0, "waiting": 0, "failed": 0}
+    started, left = clock(), 0
     for rival_id, pmid in (state.waiting() if drafter is not None else []):
+        if clock() - started > BUDGET_S:          # out of time: untouched, it is the next run's
+            left += 1
+            continue
         try:
             status = draft_one(state, rival_id, pmid, drafter=drafter)
         except Exception as exc:  # noqa: BLE001 - one draft never stops the others; it is taken again when stale
@@ -377,7 +390,8 @@ def run(state: Any, notifier: Notifier, *, drafter: Callable[[str], tuple[dict, 
     return (f"{read} review{'' if read == 1 else 's'} read, {counts['post']} worth a post, "
             f"{told} draft{'' if told == 1 else 's'} told"
             + (f", {counts['waiting']} to try again" if counts["waiting"] else "")
-            + (f", {counts['failed']} failed" if counts["failed"] else ""))
+            + (f", {counts['failed']} failed" if counts["failed"] else "")
+            + (f", {left} left for the next run" if left else ""))
 
 
 def main(argv: list[str] | None = None) -> int:

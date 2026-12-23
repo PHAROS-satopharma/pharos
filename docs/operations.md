@@ -1380,7 +1380,9 @@ ingredient before it, and the default) or `watch`.
   - *Telegram.* A draft worth a post goes to the people subscribed to the watch ingredient by name and to nobody
     else, in two messages: the reading, then the post alone, ready to copy. At most five drafts a run. A review
     not worth a post is kept and told to nobody. A message Telegram refused is sent by the next run without asking
-    the reader again; a reader that cannot be reached is tried three times.
+    the reader again; a reader that cannot be reached is tried three times. A run takes no new review after six
+    minutes and one request waits two minutes at most, so the step ends inside its ten minutes and never turns a
+    collection red; what is left is drafted by the next run.
   - **Nothing is published from PHAROS.** A draft is a message; a person checks it against the paper and decides.
   - *Adding or changing* a rival ingredient, the product's fixed line or a refused word is a migration, like the
     lane itself.

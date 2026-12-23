@@ -139,6 +139,7 @@ def test_the_reader_is_asked_in_its_schema_and_a_nothing_carries_no_post():
     call = msgs.calls[0]
     assert call["model"] == wd.MODEL and call["system"] == wd.SYSTEM
     assert call["output_config"]["format"] == {"type": "json_schema", "schema": wd.SCHEMA}
+    assert call["timeout"] == wd.REQUEST_S == 120                  # one request never waits longer
     stray = {**NOTHING, "post_ar": "بوست مش مطلوب", "to_check_ar": "حاجة"}
     fields, _ = wd.call_drafter("facts", client=SimpleNamespace(messages=FakeMessages(json.dumps(stray))))
     assert fields["post_ar"] == "" and fields["to_check_ar"] == ""
@@ -333,6 +334,19 @@ def test_no_more_than_five_drafts_are_told_in_one_run():
     words = wd.run(state, Notifier(s, s.settings()), drafter=answers(*[ANSWER] * 7))
     assert words == "7 reviews read, 7 worth a post, 5 drafts told" and len(s.notification) == 10
     assert wd.run(state, Notifier(s, s.settings()), drafter=answers()).endswith("2 drafts told")
+
+
+def test_a_run_out_of_time_leaves_the_rest_untouched_for_the_next_run():
+    papers = [{**REVIEW, "pmid": str(700 + k)} for k in range(4)]
+    s, state = lane_store(), MemoryState(papers)
+    ticks = iter([0, 10, 200, 361, 9999])                    # the start, then one look before each review
+
+    words = wd.run(state, Notifier(s, s.settings()), drafter=answers(ANSWER, ANSWER), clock=lambda: next(ticks))
+    assert words == "2 reviews read, 2 worth a post, 2 drafts told, 2 left for the next run"
+    late = [state.rows[("rv-1", p)] for p in ("702", "703")]
+    assert all(r["status"] == "waiting" and r["attempts"] == 0 for r in late)     # no attempt is spent on them
+    assert wd.BUDGET_S + wd.REQUEST_S + 60 < 600             # the step's ten minutes in the collection
+    assert wd.run(state, Notifier(s, s.settings()), drafter=answers(ANSWER, ANSWER)).startswith("2 reviews read")
 
 
 def test_one_broken_draft_never_stops_the_others(caplog):
