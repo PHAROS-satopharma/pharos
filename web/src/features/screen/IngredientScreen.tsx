@@ -1,10 +1,11 @@
-import { createContext, useContext, useState } from 'react';
+import { useContext, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import '../../styles/screen.css';
 import '../../styles/papers.css';
 import { errorMessage, unwrap } from '../../lib/api';
 import { supabase } from '../../lib/supabase';
+import { WatchLane } from './watchLane';
 import { formatDate, formatDateTime, formatNumber } from '../../lib/format';
 import { DOC_TYPE_LABEL, languageName } from '../../lib/labels';
 import { safeHref } from '../../lib/safeHref';
@@ -52,12 +53,6 @@ const PAGE_KIND: Record<PageKind, string> = {
 
 const plural = (n: number, one: string, many: string) => `${formatNumber(n)} ${n === 1 ? one : many}`;
 
-/**
- * True on the screen of an ingredient of the product watch lane (ingredient.lane = 'watch', migration 0117). Its
- * notices and papers take no pharmacovigilance decision (the database refuses one), so no decision is offered.
- */
-const WatchLane = createContext(false);
-
 function useWatchLane(id: string | undefined) {
   return useQuery({
     queryKey: ['ingredient-lane', id],
@@ -80,7 +75,8 @@ export function IngredientScreen() {
   const key = screenKey(id ?? '', range.from, range.to);
   const setRange = (from: string, to: string) => setSearch({ from, to });
   const ing = screen.data?.ingredient;
-  const watch = useWatchLane(id).data === true;
+  const lane = useWatchLane(id);
+  const watch = lane.data === true;
 
   return (
     <div className="page scr">
@@ -102,7 +98,7 @@ export function IngredientScreen() {
       ) : screen.isError ? (
         <ErrorNote title="This ingredient could not be screened." error={screen.error} onRetry={() => void screen.refetch()} />
       ) : (
-        <WatchLane.Provider value={watch}>
+        <WatchLane.Provider value={watch || lane.isLoading}>
           {watch ? (
             <Notice tone="info">
               Product watch: this ingredient is not pharmacovigilance. It is in no daily or weekly report and its

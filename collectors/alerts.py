@@ -29,6 +29,8 @@ API = "https://api.telegram.org"
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 DIGEST_WINDOW = timedelta(hours=4, minutes=30)   # the digest goes out on the first run after the hour
 ALERT_RETRY = timedelta(days=2)  # a refused immediate alert is tried again on every run for this long after the first refusal
+WATCH_RETRY = timedelta(days=2)  # a refused product watch message is tried again for this long after the first refusal
+WATCH_SAME = timedelta(days=30)  # a person who got this very product watch text in these days is not sent it again
 MAX_DIGEST_ITEMS = 60          # newest first; the rest are named as a count with a pointer to PHAROS
 MAX_MESSAGE_CHARS = 4000       # Telegram refuses a message over 4096 characters
 BRAND = "PHAROS"
@@ -231,13 +233,33 @@ class Notifier:
 
     def watch_message(self, ingredient_id: str, text: str) -> int:
         """A message of the product watch lane's own readers (collectors/product_watch.py) to the people
-        subscribed to the ingredient by name. Returns how many it reached (a dry run counts: its row is written);
-        0 when nobody is subscribed or Telegram refused everyone, and the caller then tries again next time."""
+        subscribed to the ingredient by name. Returns how many have it: 0 when nobody is subscribed or Telegram
+        refused everyone, and the caller then tries again next time. A person who already has this very text is
+        not sent it twice. A dry run writes its row once and reaches nobody (as for the digest and the reminder,
+        it never stands in for the real message). A person Telegram refused while another got the message is
+        tried again by ``retry_refused_watch``."""
         reached = 0
+        since = self.now() - WATCH_SAME
         for person in self.store.subscribers("ingredient", [ingredient_id]):
-            message_id = self._deliver(person, None, "immediate", text)
-            reached += bool(self.dry_run or message_id is not None)
+            if text in self.store.delivered_texts(person["person_id"], "immediate", since, dry_run=self.dry_run):
+                reached += not self.dry_run                # she has it (a retry brought it): never sent twice
+                continue
+            reached += self._deliver(person, None, "immediate", text) is not None
         return reached
+
+    def retry_refused_watch(self) -> int:
+        """Product watch messages Telegram refused (or a network error stopped) are sent again, for two days
+        from the first refusal, to the people who never got them: the caller counts a message as told once one
+        person has it. Returns how many arrived."""
+        if self.dry_run:
+            return 0
+        sent = 0
+        for row in self.store.refused_watch(self.now() - WATCH_RETRY):
+            try:
+                sent += self._deliver(row, None, "immediate", row["summary"]) is not None
+            except Exception:  # noqa: BLE001 - one retry failing never stops the others
+                log.warning("a product watch retry failed", exc_info=True)
+        return sent
 
     def retry_refused_alerts(self) -> int:
         """Immediate alerts Telegram refused (or a network error stopped) are sent again, for two days

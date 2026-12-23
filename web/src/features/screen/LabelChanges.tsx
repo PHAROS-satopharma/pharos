@@ -1,3 +1,4 @@
+import { useContext } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { errorMessage, unwrap } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -15,6 +16,7 @@ import { DecisionButtons } from './DecisionButtons';
 import { OurLabel } from './OurLabel';
 import { LabelWatch } from './LabelWatch';
 import { labelChangesKey, useLabelChanges } from './queries';
+import { WatchLane } from './watchLane';
 import type { DiffSection, Findings, GapSection, GapStatus, LabelChange, Mention } from './types';
 import '../../styles/labels.css';
 
@@ -76,6 +78,7 @@ function ChangeItem({
   queryKey: readonly unknown[];
 }) {
   const { canReview } = useAuth();
+  const watch = useContext(WatchLane);
   const qc = useQueryClient();
   const mark = useMutation({
     mutationFn: async (on: boolean) => {
@@ -145,7 +148,7 @@ function ChangeItem({
       ) : null}
       {mark.isError ? <Notice tone="error">Not changed: {errorMessage(mark.error)}</Notice> : null}
 
-      {mention ? (
+      {mention && !watch ? (
         <DecisionButtons
           mention={mention}
           queryKey={queryKey}

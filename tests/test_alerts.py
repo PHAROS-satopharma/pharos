@@ -752,9 +752,12 @@ def test_a_watch_lane_paper_in_history_is_never_told():
 def test_a_readers_message_goes_to_the_named_subscribers_and_says_whether_it_arrived(monkeypatch):
     s, _, _ = store_with_watch_lane()
     dry = Notifier(s, s.settings(), telegram=ExplodingTelegram())
-    assert dry.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 1       # a dry run counts
+    # A dry run writes its row and reaches nobody: counted as told, the news would never be sent for real.
+    assert dry.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 0
     assert [(r["person_id"], r["issue_id"], r["dry_run"]) for r in s.notification] == [("p4", None, True)]
-    assert dry.watch_message("ing-1", "x") == 2                                   # p1 by name, p2 by "every"
+    assert dry.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 0 and len(s.notification) == 1   # once
+    assert dry.watch_message("ing-1", "x") == 0
+    assert [r["person_id"] for r in s.notification[1:]] == ["p1", "p2"]           # p1 by name, p2 by "every"
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token-not-real")
 
     class Refusing(RecordingTelegram):
@@ -765,3 +768,12 @@ def test_a_readers_message_goes_to_the_named_subscribers_and_says_whether_it_arr
     live = Notifier(s, {**s.settings(), "telegram_dry_run": False}, telegram=Refusing())
     assert live.watch_message("ing-w", "y") == 0                                  # refused: the caller tries again
     assert s.notification[-1]["error"]
+    # Once the dry run is over the same message is sent for real.
+    tg = RecordingTelegram()
+    real = Notifier(s, {**s.settings(), "telegram_dry_run": False}, telegram=tg)
+    assert real.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 1 and len(tg.messages) == 1
+    assert real.watch_message("ing-w", "<b>PHAROS</b> · product watch") == 1 and len(tg.messages) == 1   # she has it
+    # The message Telegram refused above is sent again to who never got it, and only once.
+    assert real.retry_refused_watch() == 1 and tg.messages[-1][1] == "y"
+    assert real.retry_refused_watch() == 0 and len(tg.messages) == 2
+
