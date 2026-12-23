@@ -362,7 +362,7 @@ Each new source below was read from GitHub's runners before it was added.
 | Her page | Read by |
 |---|---|
 | EMA home page news | `ema-news`, EMA's news list (every news item, ten a page). Not `news.xml`: it carries only seven items and missed the oral GLP-1 opinion of 16 Oct 2026 |
-| Swissmedic updates | `swissmedic-updates`, "New on this website", everything Swissmedic posts (40 a page, about two months) |
+| Swissmedic updates | `swissmedic-updates`: letters, batch recalls, out-of-stock notices, Vigilance News and announcements, from the site's page list (`/en/sitemap.xml`). Swissmedic replaced its website on 1 Dec 2026: the old addresses answer 404, and the new news list is drawn by script from an address its robots.txt closes to automated readers. `swissmedic-hpc` reads the Excel list of letters on the DHPC/HPC page. `new_from` and `modified_from` in `sources.yaml` keep out what was read on the old site |
 | Medsafe Prescriber Update | `medsafe-prescriber-update`: each article of the latest issue and the issue PDF (four issues a year) |
 | PMDA, safety information announced by MHLW | `pmda-mhlw`, from the Japanese page (the English one has not changed since June 2013). Rare: no expected gap |
 | Infarmed circulars | `infarmed-circulares`, which now keeps every circular of the medicines circulars page (`circulares_all`), not only the alert series |

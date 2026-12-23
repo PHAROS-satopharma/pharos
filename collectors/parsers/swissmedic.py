@@ -1,47 +1,56 @@
-"""PHAROS — Swissmedic (Switzerland), Health Professional Communications (DHPC / HPC).
+"""PHAROS — Swissmedic (Switzerland): letters to health professionals (DHPC / HPC) and site news.
 
-Source: ``swissmedic-hpc``. Swissmedic publishes each letter in the language(s) it was sent in, so
-the source reads every language page given and keeps titles as published:
+Swissmedic replaced its whole website on 1 Dec 2026 and every older address answers 404. The new pages
+draw their lists by script from ``/.rest/…``, which the site's robots.txt asks automated readers to leave
+alone, so PHAROS reads what Swissmedic publishes as files instead (checked 23 Dec 2026).
 
-* de ``https://www.swissmedic.ch/swissmedic/de/home/humanarzneimittel/marktueberwachung/health-professional-communication--hpc-.html``
-* fr ``https://www.swissmedic.ch/swissmedic/fr/home/medicaments-a-usage-humain/surveillance-du-marche/health-professional-communication--hpc-.html``
-* it ``https://www.swissmedic.ch/swissmedic/it/home/medicamenti-per-uso-umano/sorveglianza-del-mercato/health-professional-communication--hpc-.html``
+``swissmedic-hpc`` — ``/de/product-safety/pharmacovigilance/dhpc.html`` links one Excel list of every
+DHPC/HPC since 2024 (``a[href$=".xlsx"]``, a new address each time it changes). One row per letter: date,
+active substance, authorisation numbers, then the German, French and Italian titles, each cell linked to
+the letter's page in that language. Each language is one item; a title that is not published in a language
+has an empty cell.
 
-Page structure relied on (checked 4 Nov 2026): ``div.mod-teaserlist`` → ``div.mod-teaser`` with
-``p.teaserDate`` (dd.mm.yyyy), ``h3 a[href]`` (the title; detail page ``…/hpc-/<slug>.html``) and
-``div.wrapper`` (one-line subject). 12 per page; further pages load by script, so only page 1 is
-read (letters arrive far more slowly than 12 per 4-hourly run).
+``page: updates`` — ``swissmedic-updates``, ``/en/sitemap.xml``, the page list robots.txt points to: the
+pages of the sections in ``SECTIONS``, newest change first. The sitemap has no title or date, so both come
+from the page itself, and a page that carries an old date (an old notice edited later) is history.
 
-Detail page: body ``#content``; originals ``/dam/swissmedic/…pdf``.
-
-doc_type: titles starting "DHPC" → ``dhpc``; "HPC" → ``safety_update``; otherwise ``safety_alert``.
-
-``page: updates`` — ``swissmedic-updates``, "New on this website",
-``https://www.swissmedic.ch/swissmedic/en/home/news/updates.html`` (checked 6 Nov 2026): everything
-Swissmedic posts — DHPCs and HPCs, batch recalls, Vigilance News, the Swissmedic Journal, guidance and
-forms — 40 teasers (about two months) in the same ``div.mod-teaser`` shape, newest first. Swissmedic
-has no feed of its own. Every teaser is kept. The Swissmedic Journal teaser links the same page every
-month, so the external id is the URL plus the date ("…swissmedic-journal.html@2026-11-05"). doc_type:
-"DHPC…" → ``dhpc``; "HPC…" or a link under ``health-professional-communication`` → ``safety_update``;
-"Batch recall…" → ``recall``; Vigilance News and the Journal → ``newsletter``; otherwise ``other``.
+Page of a letter or notice: ``main``, ``h1``, ``span.hero-news__subline``, ``time[datetime]`` (dd.mm.yyyy),
+originals ``/dam/…pdf``.
 
 Options:
 
-* ``page`` — ``updates`` for the list above; otherwise the HPC pages.
-* ``urls`` — mapping ``{lang: url}``; default: ``source.url`` with ``lang`` taken from the
-  ``/swissmedic/<lang>/`` path segment.
-* ``include_keywords`` / ``exclude_keywords``.
+* ``page`` — ``updates`` for the sitemap; otherwise the letters list.
+* ``new_from`` — letters dated earlier are left out, and pages dated earlier are history: PHAROS holds them
+  under their addresses on the old site.
+* ``modified_from`` — updates only: sitemap entries last changed earlier are left out (the old site's pages,
+  all loaded into the new one early on 3 Dec 2026).
+* ``also`` — updates only: pages read although they were last changed before ``modified_from``.
+* ``include_keywords`` / ``exclude_keywords`` — letters only.
 """
 
 from __future__ import annotations
 
+import io
 import re
+from datetime import date, datetime
 
-from collectors.parsers._html_util import (absolute, fill_detail, keep, local_date, node_text,
-                                           require)
-from collectors.parsers.base import Item, SourceConfig, soup
+from collectors.parsers._html_util import absolute, clean, fill_detail, keep, local_date, node_text
+from collectors.parsers.base import Item, ParseError, SourceConfig, soup
 
-_LANG = re.compile(r"/swissmedic/(de|fr|it|en)/")
+_NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+_LANGS = ("de", "fr", "it")
+# path under /en/ → doc_type; only the pages directly under each (an e-paper copy sits one level deeper)
+SECTIONS = {
+    "product-safety/pharmacovigilance/dhpc": "dhpc",
+    "product-safety/pharmacovigilance/vigilance-news": "newsletter",
+    "product-safety/pharmacovigilance/pharmacovigilance-spotlight": "newsletter",
+    "product-safety/medicines-market-surveillance/batch-recalls-human-medicines": "recall",
+    "product-safety/medicines-market-surveillance/out-of-stock-human-medicines": "other",
+    "news-reference/all-announcements": "other",
+}
+_SECTION = re.compile(r"^https://www\.swissmedic\.ch/en/(" + "|".join(SECTIONS) + r")/[^/]+$")
+
+_PAGE = re.compile(r"^https://www\.swissmedic\.ch/(de|fr|it|en)/")
 
 
 def doc_type_for(title: str) -> str:
@@ -54,65 +63,152 @@ def doc_type_for(title: str) -> str:
 
 
 def update_type(title: str, url: str) -> str:
-    """doc_type of a teaser on "New on this website"."""
+    """doc_type of a page found in the sitemap."""
+    m = _SECTION.match(url)
+    kind = SECTIONS[m.group(1)] if m else "other"
     t = title.lstrip().upper()
     if t.startswith("DHPC"):
         return "dhpc"
-    if t.startswith("HPC") or "health-professional-communication" in url.lower():
+    if t.startswith("HPC") or kind == "dhpc":
         return "safety_update"
-    if t.startswith("BATCH RECALL"):
-        return "recall"
-    if "/vigilance-news/" in url.lower() or "swissmedic-journal" in url.lower():
-        return "newsletter"
-    return "other"
+    return kind
 
 
 def is_updates(source: SourceConfig) -> bool:
     return str((source.options or {}).get("page", "")).lower() == "updates"
 
 
-def parse_list(html, base_url: str, source: SourceConfig, lang: str) -> list[Item]:
-    doc = soup(html)
-    updates = is_updates(source)
+def new_from(source: SourceConfig) -> date | None:
+    value = (source.options or {}).get("new_from")
+    return date.fromisoformat(str(value)) if value else None
+
+
+def page_url(url: str) -> str:
+    """The files name pages without ``.html``; without it, a name with a full stop in it does not open."""
+    on_site = _PAGE.match(url)
+    return url + ".html" if on_site and not url.endswith(".html") else url
+
+
+def parse_letters(content: bytes, base_url: str, source: SourceConfig) -> list[Item]:
+    """Every letter of the Excel list, one item per language it is published in."""
+    from openpyxl import load_workbook
+
+    try:
+        sheet = load_workbook(io.BytesIO(content)).worksheets[0]
+    except Exception as exc:  # noqa: BLE001 - openpyxl raises many kinds for a file that is not a workbook
+        raise ParseError(f"Swissmedic's list of letters does not open: {type(exc).__name__}: {exc}") from exc
+    since = new_from(source)
     items: list[Item] = []
-    for teaser in doc.select("div.mod-teaser"):
-        a = teaser.select_one("h3 a[href]")
-        if a is None:
+    cols: dict[str, int] = {}
+    letters = 0
+    for row in sheet.iter_rows():
+        text = [clean(str(c.value)) if c.value is not None else "" for c in row]
+        if not cols:
+            if text and text[0].lower().startswith("datum"):
+                heads = [t.lower() for t in text]
+                for key, word in (("substance", "wirkstoff"), ("de", "titel"), ("fr", "titre"),
+                                  ("it", "titolo")):
+                    cols[key] = next((i for i, h in enumerate(heads) if h.startswith(word)), -1)
+                if min(cols.values()) < 0:
+                    raise ParseError(f"Swissmedic's list of letters changed its columns: {heads}")
             continue
-        title = node_text(a)
-        subject = node_text(teaser.select_one("div.wrapper"))
-        if not title or not keep(source, title, subject):
-            continue
-        url = absolute(a["href"], base_url)
-        published = local_date(node_text(teaser.select_one("p.teaserDate")), lang)
-        ext = url
-        if updates and published:
-            ext = f"{url}@{published.isoformat()}"   # the Journal's page is the same every month
-        items.append(Item(
-            external_id=ext, url=url, title=title, published=published,
-            doc_type=update_type(title, url) if updates else doc_type_for(title), lang=lang,
-            body_text=subject or None, structured={"subject": subject or None}))
+        value = row[0].value
+        published = value.date() if isinstance(value, datetime) else local_date(text[0], "de")
+        substance = text[cols["substance"]]
+        for lang in _LANGS:
+            cell = row[cols[lang]]
+            title = text[cols[lang]]
+            if not title:
+                continue
+            letters += 1
+            if since and published and published < since:
+                continue
+            if not keep(source, title, substance):
+                continue
+            link = cell.hyperlink.target if cell.hyperlink else None
+            url = page_url(absolute(link, base_url)) if link else base_url
+            # a letter without a page of its own (a link to another site, or none) is known by date and title
+            ext = url if link and _PAGE.match(url) else f"{url}#{text[0][:10]}/{lang}/{title}"
+            items.append(Item(
+                external_id=ext, url=url, title=title, published=published, doc_type=doc_type_for(title),
+                lang=lang, body_text=substance or None, structured={"active_substance": substance or None}))
+    if not letters:
+        raise ParseError("no letters recognised in Swissmedic's list")
     return items
 
 
-def targets(source: SourceConfig) -> list[tuple[str, str]]:
-    urls = (source.options or {}).get("urls")
-    if isinstance(urls, dict) and urls:
-        return [(lang, url) for lang, url in urls.items()]
-    m = _LANG.search(source.url)
-    return [(m.group(1) if m else (source.lang or "de"), source.url)]
+def parse_sitemap(content: bytes, source: SourceConfig) -> list[Item]:
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as exc:
+        raise ParseError(f"Swissmedic's sitemap does not open: {exc}") from exc
+    options = source.options or {}
+    since = options.get("modified_from")
+    since = datetime.fromisoformat(str(since)) if since else None
+    also = set(options.get("also") or [])
+    found: list[tuple[datetime | None, str]] = []
+    sections = 0
+    for node in root.iter(f"{_NS}url"):
+        loc = clean(node.findtext(f"{_NS}loc"))
+        if not _SECTION.match(loc):
+            continue
+        sections += 1
+        stamp = clean(node.findtext(f"{_NS}lastmod"))
+        modified = datetime.fromisoformat(stamp) if stamp else None
+        if since and modified and modified < since and loc not in also:
+            continue
+        found.append((modified, loc))
+    if not sections:
+        raise ParseError("no news pages recognised in Swissmedic's sitemap")
+    found.sort(key=lambda f: f[0].timestamp() if f[0] else float("inf"), reverse=True)
+    items = []
+    for _, loc in found:
+        slug = loc.rsplit("/", 1)[1]
+        # title and date are on the page (fetch_detail); until it is read, the address is all there is
+        items.append(Item(external_id=page_url(loc), url=page_url(loc), title=slug.replace("-", " "),
+                          published=None, doc_type=update_type(slug, loc), lang="en"))
+    return items
 
 
 def list_items(ctx, source: SourceConfig) -> list[Item]:
-    out: list[Item] = []
-    for lang, url in targets(source):
-        f = ctx.get(url)
-        if f.status == 304:
-            continue
-        require(soup(f).select("div.mod-teaser h3 a"), f, marker="mod-teaserlist")
-        out.extend(parse_list(f, f.final_url, source, lang))
-    return out
+    f = ctx.get(source.url)
+    if f.status == 304:
+        return []
+    if is_updates(source):
+        return parse_sitemap(f.content, source)
+    link = next((a["href"] for a in soup(f).select('a[href*=".xlsx"]') if "dhpc" in a["href"].lower()), None)
+    if link is None:
+        raise ParseError(f"no Excel list of letters at {f.final_url}")
+    # its address changes with its content, so an unchanged list is fetched only when the page changed
+    book = ctx.get(absolute(link, f.final_url))
+    if book.status == 304:
+        return []
+    return parse_letters(book.content, f.final_url, source)
 
 
 def fetch_detail(ctx, source: SourceConfig, item: Item) -> Item:
-    return fill_detail(item, ctx.get(item.url), "#content", patterns=(".pdf",))
+    f = ctx.get(item.url)
+    if f.status == 200:
+        doc = soup(f)
+        if is_updates(source):
+            title = node_text(doc.select_one("main h1"))
+            if not title:
+                raise ParseError(f"no title at {f.final_url}")
+            item.title = title
+            item.doc_type = update_type(title, item.url.removesuffix(".html"))
+            subject = node_text(doc.select_one("main .hero-news__subline"))
+            item.structured = {"subject": subject or None}
+        stamp = doc.select_one("main time[datetime]")
+        if item.published is None and stamp is not None:   # the sitemap has no dates; the list has misprints
+            item.published = local_date(stamp["datetime"], "de")
+        since = new_from(source)
+        if since and item.published and item.published < since:
+            item.structured = {**(item.structured or {}), "before_move": True}
+    return fill_detail(item, f, "main", patterns=(".pdf",))
+
+
+def is_history(item: Item) -> bool:
+    """A page dated before the site moved: PHAROS read it on the old site, so it never alerts again."""
+    return bool((item.structured or {}).get("before_move"))

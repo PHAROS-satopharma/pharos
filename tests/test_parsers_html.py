@@ -426,30 +426,76 @@ def test_luxembourg_titles_without_size_marker():
 
 # ───────────────────────────── Switzerland, Germany ─────────────────────────────
 
-SWISS_DE = ("https://www.swissmedic.ch/swissmedic/de/home/humanarzneimittel/marktueberwachung/"
-            "health-professional-communication--hpc-.html")
+SWISS_DE = "https://www.swissmedic.ch/de/product-safety/pharmacovigilance/dhpc.html"
+SWISS_XLSX = "https://www.swissmedic.ch/dam/*"
 
 
-def test_swissmedic_each_language_page():
-    src = source("swissmedic-hpc", SWISS_DE, languages=["de", "fr", "it"])
-    de = swissmedic.parse_list(fixture("swissmedic-hpc/list_de.html"), SWISS_DE, src, "de")
-    assert len(de) == 12
-    assert de[0].title == "DHPC – Respreeza (alpha-1-proteinasi inhibitor humanum)"
-    assert de[0].doc_type == "dhpc"
-    assert de[0].published == date(2026, 11, 4)
-    assert de[0].lang == "de"
-    for lang in ("fr", "it"):
-        got = swissmedic.parse_list(fixture(f"swissmedic-hpc/list_{lang}.html"), SWISS_DE, src, lang)
-        assert got and all(i.lang == lang for i in got)
-    assert swissmedic.targets(src) == [("de", SWISS_DE)]
+def swiss_letters(**options):
+    src = source("swissmedic-hpc", SWISS_DE, languages=["de", "fr", "it"], **options)
+    ctx = FakeCtx({SWISS_DE: "swissmedic-hpc/page_de.html", SWISS_XLSX: "swissmedic-hpc/letters.xlsx"})
+    return src, swissmedic.list_items(ctx, src)
+
+
+def test_swissmedic_letters_in_each_language():
+    _, items = swiss_letters()
+    assert len({i.external_id for i in items}) == len(items)
+    first = items[:3]
+    assert [i.lang for i in first] == ["de", "fr", "it"]
+    assert all(i.published == date(2026, 12, 16) and i.doc_type == "dhpc" for i in first)
+    assert first[0].title == ("DHPC – Azacitidin Viatris, Pulver zur Herstellung einer Injektionssuspension "
+                              "(azacitidinum)")
+    assert first[0].structured == {"active_substance": "azacitidinum"}
+    # one entry links to another site's front page, the same in each language
+    off_site = [i for i in items if "swissmedicinfo-pro.ch" in i.url]
+    assert off_site and not any(".html" in i.url for i in off_site)
+    assert all(i.external_id == i.url and i.url.startswith(f"https://www.swissmedic.ch/{i.lang}/")
+               and i.url.endswith(".html") for i in items if i not in off_site)
+    # a letter not published in Italian has an empty cell, not an Italian item
+    assert {i.lang for i in items if "Simulect" in i.title} == {"de", "fr"}
+
+
+def test_swissmedic_letter_without_a_link_is_kept():
+    import io
+
+    from openpyxl import load_workbook
+
+    book = load_workbook(io.BytesIO(fixture("swissmedic-hpc/letters.xlsx")))
+    book.worksheets[0]["D4"].hyperlink = None
+    out = io.BytesIO()
+    book.save(out)
+    first = swissmedic.parse_letters(out.getvalue(), SWISS_DE, source("swissmedic-hpc", SWISS_DE))[0]
+    assert "Azacitidin Viatris" in first.title and first.url == SWISS_DE and first.external_id != SWISS_DE
+
+
+def test_swissmedic_letters_held_from_the_old_site_are_left_out():
+    _, items = swiss_letters(new_from="2026-11-05")
+    dated = [i for i in items if i.published]
+    assert len(dated) == 8 * 3 and min(i.published for i in dated) == date(2026, 12, 1)
+
+
+def test_swissmedic_letter_with_a_misprinted_date_takes_its_page_s_date():
+    # Swissmedic's list says "11.02.206" for this one
+    src, items = swiss_letters(new_from="2026-11-05")
+    letter = next(i for i in items if i.published is None)
+    letter = swissmedic.fetch_detail(FakeCtx({letter.url: "swissmedic-hpc/detail_undated.html"}), src, letter)
+    assert letter.published == date(2026, 2, 11) and swissmedic.is_history(letter)
 
 
 def test_swissmedic_detail_pdf():
-    src = source("swissmedic-hpc", SWISS_DE, languages=["de"])
-    item = swissmedic.parse_list(fixture("swissmedic-hpc/list_de.html"), SWISS_DE, src, "de")[0]
-    ctx = FakeCtx({item.url: "swissmedic-hpc/detail_de.html"})
-    item = swissmedic.fetch_detail(ctx, src, item)
-    assert item.attachment_urls[0].endswith("/20261104-dhpc-respreeza_de.pdf")
+    src, items = swiss_letters(new_from="2026-11-05")
+    item = swissmedic.fetch_detail(FakeCtx({items[0].url: "swissmedic-hpc/detail_de.html"}), src, items[0])
+    assert "Neutrophilenzahl" in item.body_text and "67676" in item.body_text
+    assert len(item.attachment_urls) == 1 and "20261216-dhpc-azacitidin-viatris_de" in item.attachment_urls[0]
+    assert not swissmedic.is_history(item)
+
+
+@pytest.mark.parametrize("routes", [
+    {SWISS_DE: b"<main><h1>DHPC</h1></main>"},                                    # no list on the page
+    {SWISS_DE: "swissmedic-hpc/page_de.html", SWISS_XLSX: b"<html>moved</html>"},  # the list is no workbook
+])
+def test_swissmedic_changed_letters_page_raises(routes):
+    with pytest.raises(ParseError):
+        swissmedic.list_items(FakeCtx(routes), source("swissmedic-hpc", SWISS_DE))
 
 
 BFARM = ("https://www.bfarm.de/DE/Arzneimittel/Pharmakovigilanz/Risikoinformationen/"
@@ -511,9 +557,7 @@ def test_national_language_pages_in_catalogue():
     _, sources, _ = load_catalogue()
     by_id = {s.id: s for s in sources}
     swiss, famhp_src = by_id["swissmedic-hpc"], by_id["famhp-news"]
-    assert [lang for lang, _ in swissmedic.targets(swiss)] == ["de", "fr", "it"]
     assert swiss.languages == ["de", "fr", "it"]
-    assert all(f"/swissmedic/{lang}/" in url for lang, url in swissmedic.targets(swiss))
     assert famhp.targets(famhp_src) == [("fr", "https://www.afmps.be/fr/news"),
                                         ("nl", "https://www.fagg.be/nl/news")]
     assert famhp_src.languages == ["fr", "nl"]
@@ -919,7 +963,7 @@ F5_INJECTED = (b'<script type="text/javascript" '
 def test_famhp_normal_page_with_f5_script_is_not_blocked():
     # F5 injects its /TSPD/…?type=7 script into ordinary protected pages; only the interstitial's
     # own markers (href="/TSPD/?type=, window["bobcmn"]) mean a challenge.
-    page = fixture("swissmedic-hpc/list_fr.html").replace(b"</head>", F5_INJECTED + b"</head>", 1)
+    page = fixture("swissmedic-hpc/page_de.html").replace(b"</head>", F5_INJECTED + b"</head>", 1)
     assert b"/TSPD/" in page
     famhp.check_not_interstitial(Fetched(200, "https://www.afmps.be/fr/news", page,
                                          "text/html; charset=utf-8"))
