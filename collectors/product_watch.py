@@ -22,6 +22,14 @@ update of 2019 and the FDA's hundred old reports are not news). After that, what
 people subscribed to the ingredient by name, and to nobody else; a message Telegram refuses is tried again by the
 next run.
 
+A third reader serves the watched product's posts (migration 0118). Beside a watch ingredient stand its **rival
+ingredients** (``watch_rival``): what other products of its kind carry and it does not. A rival is no ingredient of
+the watchlist, so nothing else in PHAROS reads anything for it. Here PubMed is asked for the reviews whose title
+names it and whose abstract speaks of unwanted effects, entered in the last ``RIVAL_DAYS`` days. Each review is
+kept once in ``watch_paper`` with its abstract and waits there for its draft (collectors/watch_drafts.py); this
+reader tells nobody anything. A rival's first read is its baseline but for its newest ``RIVAL_FIRST`` reviews, which
+are drafted so that its people have something to start from.
+
 The run logs are public: they print counts only, never an ingredient or a request address.
 """
 
@@ -50,15 +58,30 @@ CAERS_MAX = 1000              # reports read for one ingredient, newest first
 MAX_NAMES = 10
 RECENT_DAYS = 45              # a first read still tells an update this young: it is news to its people
 MAX_LISTED = 10               # reports named in one message; the rest are a count
+PUBMED = "https://pubmed.ncbi.nlm.nih.gov"
+RIVAL_DAYS = 400              # how far back PubMed is asked for a rival ingredient's reviews, by the day they entered
+RIVAL_MAX = 60                # reviews read for one rival ingredient, newest first
+RIVAL_FIRST = 5               # of a first read, the newest that are drafted; the rest is the baseline
+# the abstract speaks of an unwanted effect, and the paper is a review of the evidence, not one experiment
+HARM = ('("adverse effects"[Subheading] OR adverse[Title/Abstract] OR safety[Title/Abstract] OR '
+        'toxicity[Title/Abstract] OR "side effects"[Title/Abstract] OR hepatotoxicity[Title/Abstract] OR '
+        '"liver injury"[Title/Abstract])')
+REVIEWS = "(systematic review[Publication Type] OR meta-analysis[Publication Type] OR review[Publication Type])"
+MONTHS = {m: k for k, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
+                                      "dec"), start=1)}
 
 Get = Callable[[str, dict], Any]          # (address, parameters) -> the decoded answer (JSON) or its text (XML)
 
 
 # ───────────────────────────── LiverTox, from its PubMed book record ─────────────────────────────
+def _phrase(name: str) -> str:
+    """A name as a PubMed phrase: nothing in it can close the quotes or open a field."""
+    return " ".join(name.replace('"', " ").replace("[", " ").replace("]", " ").split())
+
+
 def livertox_term(name: str) -> str:
     """The PubMed search for LiverTox's chapter titled ``name``."""
-    clean = " ".join(name.replace('"', " ").replace("[", " ").replace("]", " ").split())
-    return f'"{clean}"[Title] AND livertox[All Fields] AND pubmed books[filter]'
+    return f'"{_phrase(name)}"[Title] AND livertox[All Fields] AND pubmed books[filter]'
 
 
 def parse_livertox(xml_text: str) -> list[dict]:
@@ -159,6 +182,71 @@ def report_link(number: str) -> str:
     from urllib.parse import quote
 
     return f"{CAERS}?search=" + quote(f'report_number:"{number}"')
+
+
+# ───────────────────────────── a rival ingredient's reviews, from PubMed ─────────────────────────────
+def rival_term(names: list[str]) -> str:
+    """The PubMed search for the reviews of a rival ingredient's unwanted effects: one of ``names`` in the title."""
+    titles = " OR ".join(f'"{_phrase(n)}"[Title]' for n in names[:MAX_NAMES] if _phrase(n))
+    return f"({titles}) AND {HARM} AND {REVIEWS}"
+
+
+def _words(node: Any) -> str:
+    return " ".join("".join(node.itertext()).split()) if node is not None else ""
+
+
+def _pub_day(article: Any) -> date | None:
+    """The day the paper was published: the journal issue's date, else the day it went online."""
+    for node in (article.find("Journal/JournalIssue/PubDate"), article.find("ArticleDate")):
+        if node is None:
+            continue
+        year = (node.findtext("Year") or (node.findtext("MedlineDate") or "")[:4]).strip()
+        month = (node.findtext("Month") or "1").strip()
+        try:
+            return date(int(year), MONTHS.get(month[:3].lower()) or int(month), int(node.findtext("Day") or 1))
+        except ValueError:
+            continue
+    return None
+
+
+def parse_papers(xml_text: str) -> list[dict]:
+    """The papers of an efetch answer: ``{"pmid", "title", "journal", "published_on", "kinds", "abstract", "url"}``.
+    The authors are not kept. A record without a number or a title is left out."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"PubMed's answer is not XML: {exc}") from exc
+    out = []
+    for cit in root.iterfind("PubmedArticle/MedlineCitation"):
+        article = cit.find("Article")
+        pmid = (cit.findtext("PMID") or "").strip()
+        title = _words(article.find("ArticleTitle")) if article is not None else ""
+        if not pmid.isdigit() or not title:
+            continue
+        parts = []
+        for node in article.iterfind("Abstract/AbstractText"):
+            text = _words(node)
+            if text:
+                parts.append(f"{node.get('Label')}: {text}" if node.get("Label") else text)
+        kinds = [k for k in (_words(n) for n in article.iterfind("PublicationTypeList/PublicationType"))
+                 if k and k != "Journal Article"]
+        journal = _words(article.find("Journal/ISOAbbreviation")) or _words(article.find("Journal/Title"))
+        out.append({"pmid": pmid, "title": title, "journal": journal or None, "published_on": _pub_day(article),
+                    "kinds": kinds, "abstract": "\n".join(parts) or None, "url": f"{PUBMED}/{pmid}/"})
+    return out
+
+
+def read_rival(get: Get, names: list[str]) -> list[dict]:
+    """The reviews of a rival ingredient PubMed took in during the last ``RIVAL_DAYS`` days, newest first."""
+    key = os.environ.get("NCBI_API_KEY", "").strip()
+    common = {"tool": "pharos", **({"api_key": key} if key else {})}
+    answer = get(f"{EUTILS}/esearch.fcgi", {"db": "pubmed", "term": rival_term(names), "retmode": "json",
+                                             "retmax": str(RIVAL_MAX), "sort": "pub_date", "datetype": "edat",
+                                             "reldate": str(RIVAL_DAYS), **common})
+    ids = [str(i) for i in (((answer or {}).get("esearchresult") or {}).get("idlist") or [])][:RIVAL_MAX]
+    if not ids:
+        return []
+    return parse_papers(get(f"{EUTILS}/efetch.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml", **common}))
 
 
 # ───────────────────────────── the messages ─────────────────────────────
@@ -267,6 +355,29 @@ class State:
             """update watch_report set told_at = now()
                 where ingredient_id = %(i)s::uuid and report_number = any(%(n)s)""", {"i": ingredient, "n": numbers})
 
+    def rivals(self, ingredient: str) -> list[dict]:
+        """The active rival ingredients set beside a watch ingredient (0118); ``first`` until its first read."""
+        return self.db.fetchall(
+            """select id::text as id, names, first_read_at is null as first from watch_rival
+                where ingredient_id = %(i)s::uuid and active order by name_en""", {"i": ingredient})
+
+    def known_papers(self, rival: str) -> set[str]:
+        rows = self.db.fetchall("select pmid from watch_paper where rival_id = %(r)s::uuid", {"r": rival})
+        return {r["pmid"] for r in rows}
+
+    def add_paper(self, rival: str, paper: dict, *, baseline: bool) -> None:
+        self.db.execute(
+            """insert into watch_paper (rival_id, pmid, title, journal, published_on, kinds, abstract, url, baseline)
+               values (%(r)s::uuid, %(pmid)s, %(title)s, %(journal)s, %(day)s, %(kinds)s, %(abstract)s, %(url)s, %(b)s)
+               on conflict (rival_id, pmid) do nothing""",
+            {"r": rival, "pmid": paper["pmid"], "title": paper["title"], "journal": paper["journal"],
+             "day": paper["published_on"], "kinds": paper["kinds"], "abstract": paper["abstract"],
+             "url": paper["url"], "b": baseline})
+
+    def rival_read(self, rival: str) -> None:
+        self.db.execute("update watch_rival set first_read_at = coalesce(first_read_at, now()) where id = %(r)s::uuid",
+                        {"r": rival})
+
 
 # ───────────────────────────── one run ─────────────────────────────
 def watch_livertox(state: Any, tell: Callable[[str, str], bool], ingredient: dict, chapters: list[dict],
@@ -309,9 +420,24 @@ def watch_caers(state: Any, tell: Callable[[str, str], bool], ingredient: dict, 
     return len(waiting)
 
 
+def keep_rival(state: Any, rival: dict, papers: list[dict]) -> int:
+    """Keep the reviews not kept yet; how many of them wait for a draft. A first read leaves all but its newest
+    ``RIVAL_FIRST`` as the baseline."""
+    known = state.known_papers(rival["id"])
+    new = sorted((p for p in papers if p["pmid"] not in known),
+                 key=lambda p: (p["published_on"] or date.min, int(p["pmid"])), reverse=True)
+    waiting = 0
+    for k, paper in enumerate(new):
+        baseline = bool(rival["first"]) and k >= RIVAL_FIRST
+        state.add_paper(rival["id"], paper, baseline=baseline)
+        waiting += not baseline
+    state.rival_read(rival["id"])
+    return waiting
+
+
 def run(store: Any, state: Any, notifier: Notifier, *, get: Get, api: OpenFda,
         today: date | None = None) -> tuple[str, bool]:
-    """Read both places for every watch ingredient: what was done, in words (counts only), and whether at least
+    """Read every place for every watch ingredient: what was done, in words (counts only), and whether at least
     one read answered (false when every read failed: the run then shows red)."""
     today = today or date.today()
     names = store.watch_names("en")
@@ -323,8 +449,9 @@ def run(store: Any, state: Any, notifier: Notifier, *, get: Get, api: OpenFda,
     def tell(ingredient_id: str, text: str) -> bool:
         return notifier.watch_message(ingredient_id, text) > 0
 
-    updates = reports = failed = 0
+    updates = reports = failed = reads = rivals = reviews = 0
     for ing in ingredients:
+        reads += 2
         try:
             updates += watch_livertox(state, tell, ing, read_livertox(get, ing["names"]), today)
         except Exception as exc:      # one reader never stops the other, nor the next ingredient
@@ -336,11 +463,28 @@ def run(store: Any, state: Any, notifier: Notifier, *, get: Get, api: OpenFda,
             failed += 1
             log.warning("Product watch: an FDA reports read failed (%s)",
                         f"HTTP {exc.status}" if isinstance(exc, OpenFdaError) else type(exc).__name__)
+        try:
+            beside = state.rivals(ing["id"])
+        except Exception as exc:
+            beside = []
+            reads += 1
+            failed += 1
+            log.warning("Product watch: the rival ingredients could not be listed (%s)", type(exc).__name__)
+        for rival in beside:
+            reads += 1
+            rivals += 1
+            try:
+                reviews += keep_rival(state, rival, read_rival(get, rival["names"]))
+            except Exception as exc:
+                failed += 1
+                log.warning("Product watch: a rival ingredient's read failed (%s)", type(exc).__name__)
     n = len(ingredients)
     words = (f"{n} product watch ingredient{'' if n == 1 else 's'} read, {updates} reference update"
              f"{'' if updates == 1 else 's'} told, {reports} FDA report{'' if reports == 1 else 's'} told"
+             + (f", {rivals} rival ingredient{'' if rivals == 1 else 's'} read, {reviews} review"
+                f"{'' if reviews == 1 else 's'} kept for a draft" if rivals else "")
              + (f", {failed} read{'' if failed == 1 else 's'} to try again" if failed else ""))
-    return words, failed < 2 * n
+    return words, failed < reads
 
 
 def _http_get(client: Any) -> Get:

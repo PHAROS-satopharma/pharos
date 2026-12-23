@@ -1,0 +1,335 @@
+"""A drafted post from a review of a rival ingredient (collectors/watch_drafts.py, migration 0118): the reader is
+given the PubMed record alone; the reference, its link and the product's lines are put on by the collector; a post
+that carries a refused word is withheld; a draft worth a post reaches only the people subscribed to the watch
+ingredient by name. Nothing here reaches Claude or Telegram: both are stubs, and the review is a real one."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from collectors import product_watch as pw
+from collectors import watch_drafts as wd
+from collectors.alerts import Notifier
+from collectors.core.memstore import MemoryStore
+
+FIXTURES = Path(__file__).parent / "fixtures" / "product_watch"
+REVIEW, BABIES = pw.parse_papers((FIXTURES / "pubmed-efetch-caffeine-reviews.xml").read_text(encoding="utf-8"))
+CLOSING = "مكمل غذائي يدعم التحكم في الوزن، كجزء من نظام غذائي متوازن ونمط حياة صحي. رقم 0000/0000"
+NEVER = ["آمن", "أأمن", "أمان", "علاج*", "كيلو*", "هتخس*", "حرق", "دهون*", "شهي*", "بدون أعراض*", "Tulango"]
+PRODUCT = {"product_ar": "سليمو", "free_of_ar": "خالي من", "closing_ar": CLOSING, "never": NEVER}
+LINES = ("الكافيين وضربات القلب؟\n"
+         "مراجعة علمية لـ 48 دراسة على رياضيين لقت إن اللي أخدوا كافيين اشتكوا من سرعة ضربات القلب والأرق "
+         "والقلق أكتر من اللي أخدوا حبوب وهمية، وكل ما الجرعة زادت الأعراض زادت.")
+ANSWER = {"verdict": "post", "summary_ar": "مراجعة لـ 48 دراسة عن أعراض الكافيين عند الرياضيين.",
+          "reason_ar": "فيها أثر واضح على ناس حقيقيين.", "to_check_ar": "الجرعات المدروسة قد إيه.", "post_ar": LINES}
+NOTHING = {"verdict": "nothing", "summary_ar": "مراجعة عن الأطفال المبتسرين.", "reason_ar": "مش عن مكمل بيتبلع.",
+           "to_check_ar": "", "post_ar": ""}
+
+
+@pytest.fixture(autouse=True)
+def no_real_token(monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("DRY_RUN", raising=False)
+
+
+class MemoryState:
+    """The twin of watch_drafts.State, in memory."""
+
+    def __init__(self, papers=(), product=PRODUCT) -> None:
+        self.product = product
+        self.rows = {("rv-1", p["pmid"]): {**p, "rival_id": "rv-1", "status": "waiting", "attempts": 0, "baseline": False,
+                                           "told_at": None, "post_told_at": None, "post_ar": None, "error": None}
+                     for p in papers}
+
+    def waiting(self):
+        return [k for k, r in self.rows.items()
+                if not r["baseline"] and r["status"] == "waiting" and r["attempts"] < wd.MAX_ATTEMPTS]
+
+    def claim(self, rival_id, pmid):
+        row = self.rows.get((rival_id, pmid))
+        if row is None or row["baseline"] or row["status"] != "waiting" or row["attempts"] >= wd.MAX_ATTEMPTS:
+            return None
+        row.update(status="drafting", attempts=row["attempts"] + 1)
+        return {**row, "name_en": "caffeine", "name_ar": "الكافيين", **(self.product or {})}
+
+    def save(self, rival_id, pmid, *, status, fields=None, post=None, model=None, error=None):
+        f = fields or {}
+        self.rows[(rival_id, pmid)].update(
+            status=status, verdict=f.get("verdict"), summary_ar=f.get("summary_ar"), reason_ar=f.get("reason_ar"),
+            to_check_ar=f.get("to_check_ar"), post_ar=post, model=model, error=error)
+
+    def untold(self):
+        return [{**r, "name_en": "caffeine", "ingredient_id": "ing-w", "beside": "Garcinia cambogia"}
+                for r in self.rows.values()
+                if r["status"] == "ready" and r.get("verdict") == "post"
+                and (r["told_at"] is None or (r["post_ar"] and r["post_told_at"] is None))]
+
+    def told(self, rival_id, pmid, what):
+        self.rows[(rival_id, pmid)]["told_at" if what == "reading" else "post_told_at"] = "now"
+
+
+def answers(*fields):
+    """A reader that gives these answers in turn, and keeps what it was asked."""
+    asked, left = [], list(fields)
+
+    def drafter(text):
+        asked.append(text)
+        return dict(left.pop(0)), "claude-opus-5-5"
+
+    drafter.asked = asked
+    return drafter
+
+
+def lane_store() -> MemoryStore:
+    """Garcinia in the watch lane; the owner subscribed to it by name, the QPPV to every ingredient."""
+    s = MemoryStore()
+    s.ingredient["ing-w"] = {"inn_en": "Garcinia cambogia", "active": True, "lane": "watch"}
+    for pid, name, chat in (("owner", "The Owner", 111), ("qppv", "The QPPV", 222)):
+        s.person[pid] = {"id": pid, "full_name": name, "telegram_chat_id": chat, "role": "admin", "active": True}
+    s.subscription += [{"person_id": "owner", "kind": "ingredient", "ingredient_id": "ing-w"},
+                       {"person_id": "qppv", "kind": "ingredient", "ingredient_id": None}]
+    return s
+
+
+# ───────────────────────────── what the reader is given, and its rules ─────────────────────────────
+def test_the_reader_is_given_the_pubmed_record_and_nothing_about_the_product():
+    text = wd.facts({**REVIEW, "name_en": "caffeine", "name_ar": "الكافيين", **PRODUCT})
+    for words in ("The ingredient: caffeine (in Arabic: الكافيين).", "Title: Caffeine Use in Sport",
+                  "Journal: Sports Med, 2026.", "Kind: Systematic Review, Meta-Analysis.",
+                  "CONCLUSIONS: Caffeine intake in athletes increases the likelihood of side effects",
+                  "from this abstract only"):
+        assert words in text, words
+    assert "سليمو" not in text and CLOSING not in text            # the product's words never reach the reader
+
+
+def test_the_rules_keep_the_draft_to_the_abstract_and_away_from_the_product():
+    for words in ("Use only what the abstract says", 'Never turn "may increase" into "increases"',
+                  "never names or hints at any product, brand, company or competitor", "never calls anything safe",
+                  "Do not write the source, a link or anything about the owner's product",
+                  "nothing is published without him"):
+        assert words in wd.SYSTEM, words
+    assert wd.SCHEMA["properties"]["verdict"]["enum"] == ["post", "nothing"]
+    assert set(wd.SCHEMA["required"]) == {"verdict", "summary_ar", "reason_ar", "to_check_ar", "post_ar"}
+
+
+class FakeMessages:
+    def __init__(self, text: str, stop: str = "end_turn"):
+        self.text, self.stop, self.calls = text, stop, []
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        return SimpleNamespace(stop_reason=self.stop, model="claude-opus-5-5",
+                               content=[SimpleNamespace(type="text", text=self.text)])
+
+
+def test_the_reader_is_asked_in_its_schema_and_a_nothing_carries_no_post():
+    msgs = FakeMessages(json.dumps(ANSWER, ensure_ascii=False))
+    fields, model = wd.call_drafter("facts", client=SimpleNamespace(messages=msgs))
+    assert fields == ANSWER and model == "claude-opus-5-5"
+    call = msgs.calls[0]
+    assert call["model"] == wd.MODEL and call["system"] == wd.SYSTEM
+    assert call["output_config"]["format"] == {"type": "json_schema", "schema": wd.SCHEMA}
+    stray = {**NOTHING, "post_ar": "بوست مش مطلوب", "to_check_ar": "حاجة"}
+    fields, _ = wd.call_drafter("facts", client=SimpleNamespace(messages=FakeMessages(json.dumps(stray))))
+    assert fields["post_ar"] == "" and fields["to_check_ar"] == ""
+
+
+@pytest.mark.parametrize("answer,stop,passing", [
+    (json.dumps({**ANSWER, "verdict": "maybe"}), "end_turn", True),
+    (json.dumps({**ANSWER, "summary_ar": " "}), "end_turn", True),
+    (json.dumps({**ANSWER, "post_ar": ""}), "end_turn", True),
+    ("{not json", "end_turn", True),
+    ("", "refusal", False),
+    ("", "max_tokens", True),
+])
+def test_an_answer_that_cannot_be_used_is_a_failure(answer, stop, passing):
+    with pytest.raises(wd.DraftFailed) as e:
+        wd.call_drafter("facts", client=SimpleNamespace(messages=FakeMessages(answer, stop)))
+    assert e.value.passing is passing and str(e.value)
+
+
+# ───────────────────────────── the words a post never carries ─────────────────────────────
+@pytest.mark.parametrize("text,found", [
+    ("ده أأمن لكم", ["أأمن"]),
+    ("منتج آمِن تماما", ["آمن"]),                              # vowel marks do not hide it
+    ("وبأمان كامل", ["أمان"]),                                 # nor a joined small word
+    ("من غير علاجات", ["علاج*"]),                              # an entry with * takes every ending
+    ("نزلت 5 كيلوجرام", ["كيلو*"]),
+    ("بدون أعراض جانبية", ["بدون أعراض*"]),
+    ("بيساعد على حرق الدهون", ["حرق", "دهون*"]),
+    ("زي TULANGO بالظبط", ["Tulango"]),                        # Latin letters: anywhere, whatever the case
+])
+def test_a_refused_word_is_found_however_it_is_written(text, found):
+    assert wd.refused(text, NEVER) == found
+
+
+@pytest.mark.parametrize("text", [
+    "حرقان في المعدة بعد الكافيين",                             # heartburn is not "burning"
+    "الخطر كامن في الجرعات العالية",                            # "kamin" only looks like "amin"
+    "سرعة ضربات القلب والأرق والقلق",
+    "أعراض جانبية أكتر من الحبوب الوهمية",                      # naming side effects is the whole point
+    LINES,
+])
+def test_an_honest_line_about_a_side_effect_is_not_refused(text):
+    assert wd.refused(text, NEVER) == []
+
+
+def test_the_products_own_list_refuses_safer_and_better_and_lets_a_side_effect_through():
+    """The list the migration gives the first watched product, as it is written there."""
+    sql = (Path(__file__).parents[1] / "supabase" / "migrations" / "0118_product_watch_rivals.sql").read_text(
+        encoding="utf-8")
+    block = sql[sql.index("array[", sql.index("insert into watch_product")):]
+    never = re.findall(r"'([^']+)'", block[:block.index("]")])
+    assert len(never) > 40 and len(set(never)) == len(never)
+    assert set(wd.refused("المنتج ده أأمن لك وأحسن لك", never)) == {"أأمن", "أحسن"}     # never "safer", never "better"
+    assert set(wd.refused("ده آمن وبدون أعراض جانبية وهتخسوا 5 كيلو", never)) == {
+        "آمن", "بدون أعراض*", "هتخس*", "كيلو*"}
+    assert set(wd.refused("بيعالج السمنة وبيحرق الدهون وبيسد الشهية", never)) == {
+        "يعالج*", "يحرق*", "دهون*", "شهي*"}                                # with the joined small word before it
+    assert wd.refused(LINES, never) == []                                           # the honest line passes
+    assert wd.refused("ممكن يسبب حرقان في المعدة وصداع وأرق عند بعض الناس", never) == []
+
+
+# ───────────────────────────── the post, put together ─────────────────────────────
+def test_the_post_ends_with_the_products_line_the_reference_its_link_and_the_fixed_line():
+    post = wd.compose("  الكافيين وضربات القلب؟ \n\n مراجعة علمية لقت كذا. ", {**REVIEW, "name_ar": "الكافيين", **PRODUCT})
+    assert post.splitlines() == [
+        "الكافيين وضربات القلب؟",
+        "مراجعة علمية لقت كذا.",
+        "سليمو خالي من الكافيين.",
+        "المصدر: Sports Med، 2026. https://pubmed.ncbi.nlm.nih.gov/42033594/",
+        CLOSING]
+    bare = {**REVIEW, "journal": None, "published_on": None}
+    assert wd.source_line(bare) == "المصدر: https://pubmed.ncbi.nlm.nih.gov/42033594/"     # the link is never left out
+
+
+def test_a_review_worth_a_post_is_drafted_with_its_reference():
+    state = MemoryState([REVIEW])
+    drafter = answers(ANSWER)
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=drafter) == "post"
+    row = state.rows[("rv-1", "42033594")]
+    assert row["status"] == "ready" and row["verdict"] == "post" and row["model"] == "claude-opus-5-5"
+    assert row["post_ar"].startswith(LINES.splitlines()[0])
+    assert "سليمو خالي من الكافيين." in row["post_ar"] and row["post_ar"].endswith(CLOSING)
+    assert "https://pubmed.ncbi.nlm.nih.gov/42033594/" in row["post_ar"]
+    assert len(drafter.asked) == 1 and row["error"] is None
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=drafter) == "skipped"     # never drafted twice
+
+
+def test_a_post_with_a_refused_word_is_asked_once_more_and_then_withheld():
+    unsafe = {**ANSWER, "post_ar": "الكافيين بيزود ضربات القلب، فالمنتج التاني أأمن لكم."}
+    state = MemoryState([REVIEW])
+    drafter = answers(unsafe, ANSWER)                                    # the second answer is clean
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=drafter) == "post"
+    assert "used words the product's advertising rules refuse: أأمن" in drafter.asked[1]
+    assert state.rows[("rv-1", "42033594")]["post_ar"].endswith(CLOSING)
+
+    state = MemoryState([REVIEW])
+    drafter = answers(unsafe, unsafe)                                    # it will not let go of the word
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=drafter) == "post"
+    row = state.rows[("rv-1", "42033594")]
+    assert row["post_ar"] is None and "أأمن" in row["error"] and len(drafter.asked) == 2
+    assert row["status"] == "ready" and row["summary_ar"] == ANSWER["summary_ar"]    # the reading is still kept
+
+
+def test_a_review_not_worth_a_post_or_without_an_abstract_is_kept_and_makes_no_post():
+    state = MemoryState([BABIES, {**REVIEW, "abstract": None}])
+    drafter = answers(NOTHING)
+    assert wd.draft_one(state, "rv-1", "43152436", drafter=drafter) == "nothing"
+    assert state.rows[("rv-1", "43152436")]["post_ar"] is None
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=drafter) == "nothing"     # no abstract: nobody is asked
+    assert len(drafter.asked) == 1 and state.rows[("rv-1", "42033594")]["reason_ar"] == wd.NO_ABSTRACT
+
+
+def test_a_passing_failure_waits_and_the_last_attempt_or_no_product_fails():
+    def unreachable(text):
+        raise wd.DraftFailed("The reader could not be reached (APIConnectionError). Try again.", passing=True)
+
+    state = MemoryState([REVIEW])
+    assert [wd.draft_one(state, "rv-1", "42033594", drafter=unreachable) for _ in range(4)] == [
+        "waiting", "waiting", "failed", "skipped"]
+    assert "could not be reached" in state.rows[("rv-1", "42033594")]["error"]
+    state = MemoryState([REVIEW], product=None)
+    assert wd.draft_one(state, "rv-1", "42033594", drafter=lambda t: pytest.fail("never asked")) == "failed"
+    assert state.rows[("rv-1", "42033594")]["error"] == wd.NO_PRODUCT
+
+
+# ───────────────────────────── telling ─────────────────────────────
+def test_a_draft_reaches_only_the_watch_ingredients_own_people_in_two_messages():
+    s, state = lane_store(), MemoryState([REVIEW, BABIES])
+    words = wd.run(state, Notifier(s, s.settings()), drafter=answers(ANSWER, NOTHING))
+    assert words == "2 reviews read, 1 worth a post, 1 draft told"
+    assert [(n["person_id"], n["kind"], n["issue_id"]) for n in s.notification] == [
+        ("owner", "immediate", None), ("owner", "immediate", None)]          # never the QPPV, never as a notice
+    reading, post = (n["summary"] for n in s.notification)
+    assert reading.startswith("<b>PHAROS</b> · product watch · draft post\n<b>caffeine</b> · beside Garcinia cambogia")
+    assert "Sports Med · Sep 2026 · Systematic Review, Meta-Analysis" in reading
+    assert f"<b>الخلاصة:</b> {ANSWER['summary_ar']}" in reading and "ما تتنشرش غير بموافقتك" in reading
+    assert '<a href="https://pubmed.ncbi.nlm.nih.gov/42033594/">Open the reference</a>' in reading
+    assert post == state.rows[("rv-1", "42033594")]["post_ar"]               # the post alone, ready to copy
+    assert "preterm" not in reading + post                                   # the one not worth a post is told to nobody
+    assert wd.run(state, Notifier(s, s.settings()), drafter=answers()) == "0 reviews read, 0 worth a post, 0 drafts told"
+    assert len(s.notification) == 2 and "caffeine" not in words              # the public log names no ingredient
+
+
+def test_a_withheld_post_still_tells_the_reading_and_says_why_there_is_no_post():
+    unsafe = {**ANSWER, "post_ar": "ده أأمن لكم"}
+    s, state = lane_store(), MemoryState([REVIEW])
+    wd.run(state, Notifier(s, s.settings()), drafter=answers(unsafe, unsafe))
+    (note,) = s.notification
+    assert "مفيش بوست جاهز" in note["summary"] and "أأمن" in note["summary"]
+
+
+class Refusing:
+    """Telegram refuses everything, or only the second message."""
+
+    def __init__(self, store, fail_from: int = 1) -> None:
+        self.inner, self.fail_from, self.sent = Notifier(store, store.settings()), fail_from, []
+
+    def watch_message(self, ingredient_id, text):
+        self.sent.append(text)
+        return 0 if len(self.sent) >= self.fail_from else self.inner.watch_message(ingredient_id, text)
+
+
+def test_what_telegram_refused_is_sent_by_the_next_run_without_asking_the_reader_again():
+    s, state = lane_store(), MemoryState([REVIEW])
+    assert wd.run(state, Refusing(s), drafter=answers(ANSWER)) == "1 review read, 1 worth a post, 0 drafts told"
+    half = Refusing(s, fail_from=2)                                          # the reading goes, the post does not
+    assert wd.run(state, half, drafter=answers()).endswith("0 drafts told")
+    row = state.rows[("rv-1", "42033594")]
+    assert row["told_at"] and row["post_told_at"] is None
+    assert wd.run(state, Notifier(s, s.settings()), drafter=answers()).endswith("1 draft told")
+    assert [n["summary"] for n in s.notification][-1] == row["post_ar"] and len(s.notification) == 2
+
+
+def test_a_run_that_cannot_reach_the_reader_drafts_nothing_and_still_tells_what_is_ready():
+    s, state = lane_store(), MemoryState([REVIEW, BABIES])
+    wd.draft_one(state, "rv-1", "42033594", drafter=answers(ANSWER))
+    assert wd.run(state, Notifier(s, s.settings()), drafter=None) == "0 reviews read, 0 worth a post, 1 draft told"
+    assert state.rows[("rv-1", "43152436")]["status"] == "waiting" and len(s.notification) == 2
+
+
+def test_no_more_than_five_drafts_are_told_in_one_run():
+    papers = [{**REVIEW, "pmid": str(500 + k)} for k in range(7)]
+    s, state = lane_store(), MemoryState(papers)
+    words = wd.run(state, Notifier(s, s.settings()), drafter=answers(*[ANSWER] * 7))
+    assert words == "7 reviews read, 7 worth a post, 5 drafts told" and len(s.notification) == 10
+    assert wd.run(state, Notifier(s, s.settings()), drafter=answers()).endswith("2 drafts told")
+
+
+def test_one_broken_draft_never_stops_the_others(caplog):
+    s, state = lane_store(), MemoryState([REVIEW, BABIES])
+
+    def drafter(text):
+        if "preterm" in text:
+            raise RuntimeError("caffeine must not be printed")
+        return dict(ANSWER), "claude-opus-5-5"
+
+    assert wd.run(state, Notifier(s, s.settings()), drafter=drafter) == (
+        "1 review read, 1 worth a post, 1 draft told, 1 to try again")
+    assert "caffeine" not in caplog.text

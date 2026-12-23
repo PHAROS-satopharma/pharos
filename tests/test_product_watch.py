@@ -19,6 +19,9 @@ from collectors.matching import Term
 FIXTURES = Path(__file__).parent / "fixtures" / "product_watch"
 LIVERTOX_XML = (FIXTURES / "livertox-efetch-31643417.xml").read_text(encoding="utf-8")
 CAERS_PAGE = json.loads((FIXTURES / "caers-garcinia-newest-3.json").read_text(encoding="utf-8"))
+# two real reviews of caffeine as PubMed's efetch gives them (23 Dec 2026), their author lists taken out and each
+# section of their abstracts cut to its opening words
+REVIEWS_XML = (FIXTURES / "pubmed-efetch-caffeine-reviews.xml").read_text(encoding="utf-8")
 TODAY = date(2026, 12, 23)
 GARCINIA = {"id": "ing-w", "inn_en": "Garcinia cambogia", "names": ["Garcinia cambogia", "hydroxycitric acid"]}
 
@@ -71,6 +74,21 @@ class MemoryState:
     def reports_told(self, ingredient, numbers):
         for n in numbers:
             self.reports[(ingredient, n)]["told_at"] = "now"
+
+    def rivals(self, ingredient):
+        return [dict(r) for r in getattr(self, "beside", {}).get(ingredient, [])]
+
+    def known_papers(self, rival):
+        return {p for (r, p) in getattr(self, "papers", {}) if r == rival}
+
+    def add_paper(self, rival, paper, *, baseline):
+        self.__dict__.setdefault("papers", {}).setdefault((rival, paper["pmid"]), {**paper, "baseline": baseline})
+
+    def rival_read(self, rival):
+        for rows in getattr(self, "beside", {}).values():
+            for r in rows:
+                if r["id"] == rival:
+                    r["first"] = False
 
 
 class Teller:
@@ -228,6 +246,69 @@ def test_a_long_list_names_ten_reports_and_counts_the_rest():
     assert len(text) < 4000                                               # one Telegram message
 
 
+# ───────────────────────────── a rival ingredient's reviews ─────────────────────────────
+def test_the_search_for_a_rival_is_its_names_in_titles_harm_in_the_abstract_and_a_review():
+    term = pw.rival_term(["green tea", 'epigallo"catechin" [gallate]'])
+    assert term.startswith('("green tea"[Title] OR "epigallo catechin gallate"[Title]) AND ("adverse effects"[Subheading]')
+    assert '"side effects"[Title/Abstract]' in term and '"liver injury"[Title/Abstract]' in term
+    assert term.endswith("(systematic review[Publication Type] OR meta-analysis[Publication Type] OR "
+                         "review[Publication Type])")
+
+
+def test_real_reviews_are_kept_as_pubmed_lists_them_without_their_authors():
+    side_effects, babies = pw.parse_papers(REVIEWS_XML)
+    assert {k: v for k, v in side_effects.items() if k != "abstract"} == {
+        "pmid": "42033594", "journal": "Sports Med", "published_on": date(2026, 9, 1),
+        "title": "Caffeine Use in Sport: A Systematic Review and Meta-analysis of Acute Side Effects and Implications "
+                 "for Athlete Health and Safety.",
+        "kinds": ["Systematic Review", "Meta-Analysis"], "url": "https://pubmed.ncbi.nlm.nih.gov/42033594/"}
+    assert side_effects["abstract"].startswith("BACKGROUND: Given the widespread use of caffeine among athletes")
+    assert "\nCONCLUSIONS: Caffeine intake in athletes increases the likelihood of side effects" in side_effects["abstract"]
+    assert (babies["pmid"], babies["journal"], babies["published_on"]) == (
+        "43152436", "Cochrane Database Syst Rev", date(2026, 12, 8))
+    assert "author" not in side_effects and "Negaresh" not in REVIEWS_XML      # nobody's name is kept
+    with pytest.raises(ValueError):
+        pw.parse_papers("<html>Checking your browser</html><p>")
+    assert pw.parse_papers(REVIEWS_XML.replace("<PMID Version=\"1\">42033594</PMID>", "<PMID></PMID>"))[0]["pmid"] == "43152436"
+
+
+def test_the_reviews_are_asked_newest_first_by_the_day_they_entered_pubmed():
+    asked = []
+
+    def get(url, params):
+        asked.append((url.rsplit("/", 1)[-1], dict(params)))
+        return {"esearchresult": {"idlist": ["42033594", "43152436"]}} if "esearch" in url else REVIEWS_XML
+
+    found = pw.read_rival(get, ["caffeine"])
+    assert [p["pmid"] for p in found] == ["42033594", "43152436"]
+    (_, search), (_, fetch) = asked
+    assert (search["datetype"], search["reldate"], search["sort"]) == ("edat", "400", "pub_date")
+    assert search["term"] == pw.rival_term(["caffeine"]) and fetch["id"] == "42033594,43152436"
+    assert pw.read_rival(lambda u, p: {"esearchresult": {"idlist": []}}, ["caffeine"]) == []
+
+
+def _papers(n: int) -> list[dict]:
+    return [{"pmid": str(100 + k), "title": f"Review {k}", "journal": "J", "published_on": date(2026, 1, 1 + k),
+             "kinds": ["Review"], "abstract": "text", "url": f"https://pubmed.ncbi.nlm.nih.gov/{100 + k}/"}
+            for k in range(n)]
+
+
+def test_a_rivals_first_read_drafts_its_newest_five_and_the_rest_is_the_baseline():
+    state = MemoryState()
+    state.beside = {"ing-w": [{"id": "rv-1", "names": ["caffeine"], "first": True}]}
+    rival = state.rivals("ing-w")[0]
+    assert pw.keep_rival(state, rival, _papers(8)) == 5
+    waiting = sorted(p for (_, p), row in state.papers.items() if not row["baseline"])
+    assert waiting == ["103", "104", "105", "106", "107"]                  # the newest five, by the day published
+    assert sorted(p for (_, p), row in state.papers.items() if row["baseline"]) == ["100", "101", "102"]
+    rival = state.rivals("ing-w")[0]
+    assert rival["first"] is False                                         # the first read is over
+    newer = [*_papers(8), {**_papers(1)[0], "pmid": "999", "published_on": None}]
+    assert pw.keep_rival(state, rival, newer) == 1                         # a later read keeps only what is new
+    assert state.papers[("rv-1", "999")]["baseline"] is False
+    assert pw.keep_rival(state, rival, newer) == 0 and len(state.papers) == 9
+
+
 # ───────────────────────────── a whole run ─────────────────────────────
 def lane_store() -> MemoryStore:
     """Garcinia in the watch lane and lornoxicam in pharmacovigilance; the owner subscribed to Garcinia by name, the
@@ -270,6 +351,33 @@ def test_only_the_watch_lane_is_read_and_only_its_subscriber_is_told():
     assert [(r["person_id"], r["kind"], r["issue_id"]) for r in rows] == [("owner", "immediate", None)]
     assert "updated its page “Garcinia Cambogia” on 20 Dec 2026." in rows[0]["summary"]
     assert "Garcinia" not in words                                     # the log names no ingredient
+
+
+def test_a_run_keeps_the_rivals_reviews_for_a_draft_and_tells_nobody_of_them(caplog):
+    s, state = lane_store(), MemoryState()
+    state.beside = {"ing-w": [{"id": "rv-1", "names": ["caffeine"], "first": True},
+                              {"id": "rv-2", "names": ["green tea"], "first": True}]}
+    searched = []
+
+    def get(url, params):
+        if "esearch" in url:
+            searched.append(params["term"])
+            if "livertox" in params["term"]:
+                return {"esearchresult": {"idlist": []}}
+            if "green tea" in params["term"]:
+                raise RuntimeError("green tea must not be printed")
+            return {"esearchresult": {"idlist": ["42033594", "43152436"]}}
+        return REVIEWS_XML
+
+    api = OpenFda(lambda p: (200, {"meta": {"results": {"total": 0}}, "results": []}), None, sleep=lambda x: None,
+                  clock=lambda: 0.0)
+    words, ok = pw.run(s, state, Notifier(s, s.settings()), get=get, api=api, today=TODAY)
+    assert ok and words == ("1 product watch ingredient read, 0 reference updates told, 0 FDA reports told, "
+                            "2 rival ingredients read, 2 reviews kept for a draft, 1 read to try again")
+    assert sorted(state.papers) == [("rv-1", "42033594"), ("rv-1", "43152436")]
+    assert s.notification == []                                        # the reader itself tells nobody
+    assert all("lornoxicam" not in term for term in searched)
+    assert "green tea" not in caplog.text and "caffeine" not in words  # the public log names no ingredient
 
 
 def test_a_run_with_no_watch_ingredient_reads_nothing():
