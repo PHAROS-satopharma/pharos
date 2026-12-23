@@ -1057,6 +1057,7 @@ file the authority takes. A case opens three ways:
   CASE in the subject. Every 4-hourly run opens a case for it with the forwarding person as its creator and the
   day the message is dated (Cairo) as day zero. The sender must be the person's own address in People, and the
   receiving mail server's check (or PHAROS's own DKIM check) must pass for it; anything else is left unread.
+  The run's log (step *Cases*) counts the unread messages it left and why, without a name, address or subject.
 
 **Reading.** As soon as a case opens, the app starts `.github/workflows/case-read.yml` with only the case's id.
 It reads the archived original back, checks its SHA-256, and sends the document to the case reader (Anthropic's

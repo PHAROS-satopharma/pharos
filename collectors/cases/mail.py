@@ -17,6 +17,7 @@ import imaplib
 import logging
 import re
 from datetime import datetime
+from email import policy
 from email.utils import parseaddr
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -39,6 +40,15 @@ def team(db: Any) -> dict[str, str]:
     rows = db.fetchall("""select id, lower(email) as email from person
                            where active and role in ('admin','reviewer') and email is not null""")
     return {r["email"]: str(r["id"]) for r in rows}
+
+
+def subject_of(head: bytes) -> str:
+    """The subject as a person reads it. Mail programs send one with Arabic or a long dash encoded
+    ("=?utf-8?b?…?="), where the word CASE cannot be seen."""
+    try:
+        return str(email.message_from_bytes(head, policy=policy.default).get("Subject", ""))
+    except Exception:  # noqa: BLE001 - a broken header of one message never stops the ones behind it
+        return str(email.message_from_bytes(head).get("Subject", ""))
 
 
 def cairo_day(when: datetime) -> str:
@@ -88,6 +98,7 @@ def collect(db: Any, archive: Archive, *, connect: Callable[[], imaplib.IMAP4] |
     counts = {"opened": 0, "held": 0}
     if not people:
         return counts
+    unread = strangers = no_word = 0
     conn = connect()
     try:
         conn.select(mailbox)
@@ -95,6 +106,7 @@ def collect(db: Any, archive: Archive, *, connect: Callable[[], imaplib.IMAP4] |
         if status != "OK":
             raise RuntimeError(f"IMAP search failed: {status}")
         for uid in (data[0] or b"").split():
+            unread += 1
             status, hdr = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER])")
             if status != "OK" or not hdr or not isinstance(hdr[0], tuple):
                 continue
@@ -102,7 +114,10 @@ def collect(db: Any, archive: Archive, *, connect: Callable[[], imaplib.IMAP4] |
             msg = email.message_from_bytes(head)
             _, addr = parseaddr(str(msg.get("From", "")))
             person = people.get(addr.strip().lower())
-            if person is None or not SUBJECT_WORD.search(str(msg.get("Subject", ""))):
+            says_case = bool(SUBJECT_WORD.search(subject_of(head)))
+            if person is None or not says_case:
+                strangers += person is None and says_case
+                no_word += person is not None
                 continue  # not a forwarded case: left unread and untouched
             domain = addr.rsplit("@", 1)[-1].lower()
             verified = sender_verified(head, [domain], authserv, SENDER_PROOF)
@@ -129,6 +144,9 @@ def collect(db: Any, archive: Archive, *, connect: Callable[[], imaplib.IMAP4] |
                 open_case(db, archive, raw, person)   # else: opened by a run that could not mark it Seen
             conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
             counts["opened"] += 1
+        # why a forwarded case did not open, without a name, an address or a subject
+        log.info("mail: %d unread in the inbox; %d with CASE from an address that is not an active reviewer's or "
+                 "administrator's, %d from the team without CASE in the subject", unread, strangers, no_word)
     finally:
         try:
             conn.logout()

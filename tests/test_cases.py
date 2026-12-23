@@ -431,6 +431,35 @@ def test_a_forwarded_report_opens_a_case_and_other_mail_is_untouched(tmp_path):
     assert db.events[0]["p"] == "p-sama"
 
 
+@pytest.mark.parametrize("subject", ["CASE – تقرير", "إعادة توجيه: CASE test", "CASE – jaundice"])
+@pytest.mark.parametrize("charset", ["utf-8", None])
+def test_a_subject_with_arabic_or_a_long_dash_still_opens_a_case(tmp_path, subject, charset):
+    import base64
+
+    sent = f"=?utf-8?b?{base64.b64encode(subject.encode()).decode()}?=" if charset else subject   # or as raw UTF-8
+    imap, db = FakeIMAP({b"1": _forward(sent)}), MailDb()
+    counts = mail.collect(db, Archive(tmp_path), connect=lambda: imap, authserv_domains=YAHOO)
+    assert counts == {"opened": 1, "held": 0} and imap.seen == {b"1"}
+    if charset:
+        assert db.cases[0]["n"] == subject
+
+
+def test_an_encoded_subject_without_the_word_stays_unread(tmp_path):
+    imap, db = FakeIMAP({b"1": _forward("=?utf-8?b?2KfYrNiq2YXYp9i5?=")}), MailDb()      # "meeting"
+    assert mail.collect(db, Archive(tmp_path), connect=lambda: imap, authserv_domains=YAHOO)["opened"] == 0
+    assert not imap.seen and not db.cases
+
+
+def test_the_log_says_why_messages_were_left_without_naming_anyone(tmp_path, caplog):
+    imap = FakeIMAP({b"1": _forward("FW: meeting"), b"2": _forward("CASE", sender="someone@example.com"),
+                     b"3": _forward("Offer", sender="shop@example.com")})
+    with caplog.at_level("INFO", logger="collectors.cases.mail"):
+        mail.collect(MailDb(), Archive(tmp_path), connect=lambda: imap, authserv_domains=YAHOO)
+    assert "3 unread in the inbox; 1 with CASE from an address" in caplog.text
+    assert "1 from the team without CASE" in caplog.text
+    assert "@" not in caplog.text and "meeting" not in caplog.text
+
+
 def test_a_forged_team_address_is_held_unread(tmp_path):
     forged = b"Authentication-Results: atlas1.mail.yahoo.com; dmarc=fail header.from=satopharma.com\r\n"
     imap = FakeIMAP({b"1": _forward("CASE", auth=forged)})
