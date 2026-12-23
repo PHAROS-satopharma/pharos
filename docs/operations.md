@@ -1362,10 +1362,16 @@ ingredient before it, and the default) or `watch`.
     worth a post, what it found in Egyptian Arabic, what to check in the full paper first, and the post's two or
     three opening lines. It is worth a post only when the review itself reports an unwanted effect in people who
     swallowed the ingredient, said with the conditions the review gives.
-  - *The post* is put together by the collector, never by the reader: the reader's lines, then the product's own
-    line ("<the product> خالي من <the rival>."), then the reference with its PubMed link, then the product's fixed
-    last line (`watch_product`). So a post never leaves without its reference, and never carries a claim about the
-    product that nobody approved.
+  - *The post* is a post that sells, put together by the collector, never by the reader: the product's opening
+    (how hard it is to choose and to find an answer one can trust), the reader's one or two sentences on what the
+    review found, the product's own line ("<the product> خالي من <the rival>."), the proof (the reference with its
+    PubMed link), who asks the doctor first, the price and how to order, and the product's fixed last line
+    (`watch_product`). So a post never leaves without its reference, and never carries a claim about the product
+    that nobody approved. The reader is told never to address the buyer's health, never to say who anything suits,
+    and never to recommend: the product is not offered to a person because of a health problem, since a person with
+    one asks the doctor first.
+  - *The price* in `watch_product.offer_ar` is the store's own, read there on 23 December 2026. A change of price
+    is a migration that changes that line, before the next draft is approved.
   - *The words a post never carries* (`watch_product.never`, the product's own advertising rules): a medicine or a
     treatment, a promised result, "safe" in any form (which is why the product is never called safer than
     anything: it is said to be free of the rival, which is a fact), the buyer's weight or body. A post carrying

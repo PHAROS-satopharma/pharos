@@ -3,9 +3,10 @@
 -- The owner's decision: the posts of a watched product are made from what published research says about the
 -- ingredients that other products of its kind carry and it does not, each with its reference and its link.
 --
---   watch_product   the watched product's own words, beside its ingredient of the watch lane: its name as its
---                   posts write it, the words that say it is free of something, the fixed last line of every
---                   post, and the words its advertising rules never allow in a post.
+--   watch_product   the watched product's own words, beside its ingredient of the watch lane: the opening of a
+--                   post, its name as its posts write it, the words that say it is free of something, the line
+--                   that sends a person with a health condition to the doctor, the price and how to order, the
+--                   fixed last line of every post, and the words its advertising rules never allow in a post.
 --   watch_rival     an ingredient other products carry and the watched product does not. It is NOT an ingredient
 --                   of the watchlist: no authority, no label, no trial and no general literature search is read
 --                   for it, and it reaches no report, no screen and no pharmacovigilance message. Only the lane's
@@ -13,9 +14,10 @@
 --                   effects that PubMed lists.
 --   watch_paper     one such review as PubMed lists it, and the draft made from it (collectors/watch_drafts.py):
 --                   what it found, in Egyptian Arabic; whether it is worth a post; and the post. The reader writes
---                   only the opening lines, from the abstract alone. The product's own line, the reference with
---                   its link and the fixed last line are put together by the collector, never by the reader, and a
---                   post that carries a word of watch_product.never is withheld.
+--                   only what the review found, from the abstract alone. The opening, the product's own line, the
+--                   reference with its link (the proof), the doctor line, the price and the fixed last line are
+--                   put together by the collector, never by the reader, and a post that carries a word of
+--                   watch_product.never is withheld.
 --
 -- Nothing here publishes anything. A draft is a Telegram message to the people subscribed to the watch ingredient
 -- by name; a person decides whether it is ever posted.
@@ -33,8 +35,11 @@ end $$;
 
 create table watch_product (
   ingredient_id uuid primary key references ingredient (id) on delete cascade,
+  opening_ar    text not null check (btrim(opening_ar) <> ''),     -- the first line of every post
   name_ar       text not null check (btrim(name_ar) <> ''),
   free_of_ar    text not null check (btrim(free_of_ar) <> ''),
+  care_ar       text,                                              -- who asks the doctor first
+  offer_ar      text not null check (btrim(offer_ar) <> ''),       -- the price and how to order; may be two lines
   closing_ar    text not null check (btrim(closing_ar) <> ''),
   -- a word, or a phrase; one ending in * stands for every word that starts with it
   never         text[] not null default '{}',
@@ -101,9 +106,15 @@ create policy watch_paper_read   on watch_paper   for select to authenticated us
 -- Only on a database that holds Garcinia cambogia in the watch lane (production, since 0117); on any other this
 -- inserts nothing. The words never allowed are the product's own advertising rules of 7 December 2026 and its post
 -- guide of 23 December 2026: no medicine or treatment, no promised result, no "safe" in any form, nothing about
--- the buyer's weight or body.
-insert into watch_product (ingredient_id, name_ar, free_of_ar, closing_ar, never)
-select i.id, 'ساتوسليم', 'خالي من',
+-- the buyer's weight or body. The price and the order address are the store's own, read there on 23 December 2026:
+-- a change of price is a migration that changes offer_ar.
+insert into watch_product (ingredient_id, opening_ar, name_ar, free_of_ar, care_ar, offer_ar, closing_ar, never)
+select i.id,
+       'محتارين تختاروا إيه؟ كل واحد بيرشح لكم نوع، وخايفين تسألوا وما توصلكمش إجابة تثقوا فيها.',
+       'ساتوسليم', 'خالي من',
+       'لو عندكم حالة صحية أو بتاخدوا أدوية، اسألوا الدكتور الأول.',
+       'علبة 330 ج.م، علبتين 495، و3 علب 660. الشحن 75 لأي محافظة، والدفع لما تستلموا.' || E'\n' ||
+       'اطلبوا من هنا: https://satoslim.myeasyorders.com/products/SatoSlim?utm_source=facebook&utm_medium=page&utm_campaign=page_posts',
        'مكمل غذائي يدعم التحكم في الوزن، كجزء من نظام غذائي متوازن ونمط حياة صحي. هيئة سلامة الغذاء المصرية، رقم 2025/12088',
        array[
          'دواء', 'علاج*', 'يعالج*', 'تعالج*', 'يشفي*', 'شفاء',

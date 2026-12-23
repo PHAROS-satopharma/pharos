@@ -1066,13 +1066,16 @@ def test_a_rivals_reviews_wait_for_their_draft_and_a_post_is_told_once(store, ta
     assert drafts.claim(rival["id"], "101") is None                         # taken: never claimed twice
     assert drafts.claim(rival["id"], "103") is None                         # the baseline is never drafted
     store.db.execute(
-        """insert into watch_product (ingredient_id, name_ar, free_of_ar, closing_ar, never)
-           values (%(i)s, 'سليمو', 'خالي من', 'السطر الثابت', %(n)s)""", {"i": watch, "n": ["آمن", "علاج*"]})
+        """insert into watch_product (ingredient_id, opening_ar, name_ar, free_of_ar, care_ar, offer_ar, closing_ar,
+                                      never)
+           values (%(i)s, 'محتارين؟', 'سليمو', 'خالي من', null, 'السعر واللينك', 'السطر الثابت', %(n)s)""",
+        {"i": watch, "n": ["آمن", "علاج*"]})
     drafts.save(rival["id"], "101", status="waiting", error="The reader could not be reached. Try again.")
     row = drafts.claim(rival["id"], "101")
     assert row["attempts"] == 2
     assert (row["product_ar"], row["free_of_ar"], row["closing_ar"], row["never"]) == (
         "سليمو", "خالي من", "السطر الثابت", ["آمن", "علاج*"])
+    assert (row["opening_ar"], row["care_ar"], row["offer_ar"]) == ("محتارين؟", None, "السعر واللينك")
     fields = {"verdict": "post", "summary_ar": "الخلاصة", "reason_ar": "السبب", "to_check_ar": "يتراجع",
               "post_ar": "سطر"}
     drafts.save(rival["id"], "101", status="ready", fields=fields, post="البوست كله", model="claude-opus-5-5")

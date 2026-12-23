@@ -38,13 +38,18 @@ select pg_temp.pr_assert(
     like '22023 This belongs to the product watch%',
   'a rival ingredient is never set beside a pharmacovigilance ingredient');
 select pg_temp.pr_assert(
-  pg_temp.pr_refused($$insert into watch_product (ingredient_id, name_ar, free_of_ar, closing_ar)
-    values ('00000000-0000-0000-0000-0000118a0002', 'منتج', 'خالي من', 'سطر')$$)
+  pg_temp.pr_refused($$insert into watch_product (ingredient_id, opening_ar, name_ar, free_of_ar, offer_ar, closing_ar)
+    values ('00000000-0000-0000-0000-0000118a0002', 'سؤال', 'منتج', 'خالي من', 'سعر', 'سطر')$$)
     like '22023 This belongs to the product watch%',
   'nor is a product''s wording');
 
-insert into watch_product (ingredient_id, name_ar, free_of_ar, closing_ar, never) values
-  ('00000000-0000-0000-0000-0000118a0001', 'منتج', 'خالي من', 'السطر الثابت', '{آمن,علاج*}');
+insert into watch_product (ingredient_id, opening_ar, name_ar, free_of_ar, offer_ar, closing_ar, never) values
+  ('00000000-0000-0000-0000-0000118a0001', 'سؤال', 'منتج', 'خالي من', 'السعر واللينك', 'السطر الثابت', '{آمن,علاج*}');
+select pg_temp.pr_assert(
+  pg_temp.pr_refused($$update watch_product set offer_ar = ' ' where ingredient_id = '00000000-0000-0000-0000-0000118a0001'$$)
+    like '23514%'
+  and (select care_ar is null from watch_product where ingredient_id = '00000000-0000-0000-0000-0000118a0001'),
+  'a product always has its opening, its price and its fixed line; the doctor line is its own to have or not');
 insert into watch_rival (id, ingredient_id, name_en, name_ar, names) values
   ('00000000-0000-0000-0000-0000118b0001', '00000000-0000-0000-0000-0000118a0001', 'CI stimulant', 'منبه',
    '{stimulant,stimulants}');
@@ -102,8 +107,8 @@ set role authenticated;
 select count(*) as pr_seen from watch_paper where rival_id = '00000000-0000-0000-0000-0000118b0001' and pmid = '101' \gset
 select pg_temp.pr_refused($$insert into watch_rival (ingredient_id, name_en, name_ar, names)
   values ('00000000-0000-0000-0000-0000118a0001', 'CI other', 'آخر', '{other}')$$) as pr_write_rival \gset
-select pg_temp.pr_refused($$insert into watch_product (ingredient_id, name_ar, free_of_ar, closing_ar)
-  values ('00000000-0000-0000-0000-0000118a0001', 'منتج', 'خالي من', 'سطر')$$) as pr_write_product \gset
+select pg_temp.pr_refused($$insert into watch_product (ingredient_id, opening_ar, name_ar, free_of_ar, offer_ar, closing_ar)
+  values ('00000000-0000-0000-0000-0000118a0001', 'سؤال', 'منتج', 'خالي من', 'سعر', 'سطر')$$) as pr_write_product \gset
 update watch_paper set post_ar = 'changed by hand' where rival_id = '00000000-0000-0000-0000-0000118b0001' and pmid = '101';
 update watch_product set closing_ar = 'changed by hand';
 reset role;

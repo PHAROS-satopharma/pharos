@@ -7,14 +7,18 @@ The product watch lane's weekly reader keeps the reviews of the rival ingredient
 model the case reports use, signed in by federation (collectors/core/claude.py) — what the review found and whether
 it is worth a post, and puts the post together:
 
-    the reader's two or three lines       what the review found, from its abstract alone
+    <the opening>                         the question the post starts from, from watch_product
+    the reader's one or two sentences     what the review found, from its abstract alone
     <the product> <free of> <the rival>.  the product's own line, from watch_product
-    المصدر: <journal>، <year>. <link>      the reference and its link, from the PubMed record
+    الدليل: <journal>، <year>. <link>      the proof: the reference and its link, from the PubMed record
+    <who asks the doctor first>           from watch_product
+    <the price and how to order>          from watch_product
     <the fixed last line>                 from watch_product
 
-Only the first block is the reader's. The reference, the link and the product's two lines are the collector's, so a
-post never leaves without its reference, and never with a claim about the product that nobody approved. A post that
-carries a word of ``watch_product.never`` is asked for once more and then withheld.
+It is a post that sells, and only the second block is the reader's. Everything said about the product, the proof and
+the price are the collector's, so a post never leaves without its reference, and never with a claim about the
+product that nobody approved. A post that carries a word of ``watch_product.never`` is asked for once more and then
+withheld.
 
 A draft worth a post goes on Telegram to the people subscribed to the watch ingredient by name, and to nobody else,
 in two messages: the reading (what the review found, why it is worth a post, what to check in the paper first) and
@@ -47,8 +51,8 @@ MAX_ABSTRACT = 12000          # characters of the abstract given to the reader
 SYSTEM = """You read the abstract of one published review about an ingredient that some food supplements for \
 weight management carry. The owner of another supplement, which does NOT carry that ingredient, wants to tell \
 buyers on Facebook and Instagram in Egypt what research says about the ingredient's unwanted effects. You decide \
-whether this review is worth a post and write the post's opening lines. He reads your draft, checks it against \
-the paper and decides; nothing is published without him.
+whether this review is worth a post and write the sentences that say what it found. He reads your draft, checks \
+it against the paper and decides; nothing is published without him.
 
 Rules:
 - Use only what the abstract says. Never add an effect, a number, a dose or a group of people that is not in it. \
@@ -62,15 +66,19 @@ as something people swallow, finds no unwanted effect, or is too unsure to quote
 - reason_ar: one sentence in Egyptian Arabic: why it is, or is not, worth a post.
 - to_check_ar: one or two sentences in Egyptian Arabic: what must be checked in the full paper before publishing, \
 for one how the doses studied compare with what a capsule carries. Empty when the verdict is "nothing".
-- post_ar: only when the verdict is "post"; otherwise empty. Two or three short lines in everyday Egyptian Arabic, \
-60 words at most, spoken to buyers as a page speaks to its followers. Line 1 names the ingredient and may be a \
-short question. Then what the review found, with its conditions, and what kind of study it is (for example \
+- post_ar: only when the verdict is "post"; otherwise empty. One or two sentences in everyday Egyptian Arabic, 45 \
+words at most, spoken to buyers as a page speaks to its followers ("اللي أخدوا", "لقت"). Start with the \
+ingredient's name. Say what the review found, with its conditions, and what kind of study it is (for example \
 "مراجعة علمية لـ 48 دراسة"). Calm and factual: never frighten, never shame, no exclamation marks, no emoji, no \
 hashtags. Write numbers as digits.
+- The system puts a fixed opening before your sentences (how hard it is to choose and to find an answer one can \
+trust) and after them the product's own line, the reference as the proof, the price and how to order. So never \
+address the reader's health or body ("if you have ..."), never say who the ingredient or any product suits or does \
+not suit, and never recommend anything: only what the review found.
 - post_ar never names or hints at any product, brand, company or competitor, never says what any product does, \
 never compares products, and never tells anyone to stop a medicine. It never promises or mentions losing weight, \
 and never calls anything safe, natural, guaranteed, a medicine or a treatment.
-- Do not write the source, a link or anything about the owner's product: the system adds them after your text.
+- Do not write the source, a link, a price or anything about the owner's product: the system adds them.
 - No markdown, no headings, no bullet symbols."""
 
 SCHEMA = {
@@ -192,17 +200,22 @@ def refused(text: str, never: list[str]) -> list[str]:
 
 # ───────────────────────────── the post, put together ─────────────────────────────
 def source_line(row: dict) -> str:
-    """The reference and its link, from the PubMed record: never from the reader."""
+    """The proof: the reference and its link, from the PubMed record, never from the reader."""
     year = row["published_on"].year if row.get("published_on") else None
     where = "، ".join(str(x) for x in (row.get("journal"), year) if x)
-    return f"المصدر: {where}. {row['url']}" if where else f"المصدر: {row['url']}"
+    return f"الدليل: {where}. {row['url']}" if where else f"الدليل: {row['url']}"
 
 
-def compose(lines: str, row: dict) -> str:
-    """The whole post: the reader's lines, the product's own line, the reference, the fixed last line."""
-    opening = "\n".join(x.strip() for x in lines.splitlines() if x.strip())
-    return "\n".join([opening, f"{row['product_ar']} {row['free_of_ar']} {row['name_ar']}.", source_line(row),
-                      row["closing_ar"]])
+def _lines(text: str | None) -> list[str]:
+    return [x.strip() for x in (text or "").splitlines() if x.strip()]
+
+
+def compose(found: str, row: dict) -> str:
+    """The whole post, a post that sells: the product's opening, what the review found (the reader's), the
+    product's own line, the proof, who asks the doctor first, the price and how to order, the fixed last line."""
+    return "\n".join([*_lines(row["opening_ar"]), *_lines(found),
+                      f"{row['product_ar']} {row['free_of_ar']} {row['name_ar']}.", source_line(row),
+                      *_lines(row.get("care_ar")), *_lines(row["offer_ar"]), *_lines(row["closing_ar"])])
 
 
 def reading_message(row: dict) -> str:
@@ -255,7 +268,8 @@ class State:
         if row is None:
             return None
         beside = self.db.fetchone(
-            """select r.name_en, r.name_ar, w.name_ar as product_ar, w.free_of_ar, w.closing_ar, w.never
+            """select r.name_en, r.name_ar, w.name_ar as product_ar, w.opening_ar, w.free_of_ar, w.care_ar,
+                      w.offer_ar, w.closing_ar, w.never
                  from watch_rival r left join watch_product w on w.ingredient_id = r.ingredient_id
                 where r.id = %(r)s::uuid""", {"r": rival_id})
         return {**row, **(beside or {})}

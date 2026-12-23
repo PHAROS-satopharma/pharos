@@ -21,10 +21,13 @@ FIXTURES = Path(__file__).parent / "fixtures" / "product_watch"
 REVIEW, BABIES = pw.parse_papers((FIXTURES / "pubmed-efetch-caffeine-reviews.xml").read_text(encoding="utf-8"))
 CLOSING = "مكمل غذائي يدعم التحكم في الوزن، كجزء من نظام غذائي متوازن ونمط حياة صحي. رقم 0000/0000"
 NEVER = ["آمن", "أأمن", "أمان", "علاج*", "كيلو*", "هتخس*", "حرق", "دهون*", "شهي*", "بدون أعراض*", "Tulango"]
-PRODUCT = {"product_ar": "سليمو", "free_of_ar": "خالي من", "closing_ar": CLOSING, "never": NEVER}
-LINES = ("الكافيين وضربات القلب؟\n"
-         "مراجعة علمية لـ 48 دراسة على رياضيين لقت إن اللي أخدوا كافيين اشتكوا من سرعة ضربات القلب والأرق "
-         "والقلق أكتر من اللي أخدوا حبوب وهمية، وكل ما الجرعة زادت الأعراض زادت.")
+OPENING = "محتارين تختاروا إيه؟ كل واحد بيرشح لكم نوع."
+CARE = "لو عندكم حالة صحية، اسألوا الدكتور الأول."
+OFFER = "العلبة 100 ج.م، والدفع لما تستلموا.\nاطلبوا من هنا: https://shop.example.test/p?utm_source=facebook&utm_medium=page"
+PRODUCT = {"product_ar": "سليمو", "opening_ar": OPENING, "free_of_ar": "خالي من", "care_ar": CARE, "offer_ar": OFFER,
+           "closing_ar": CLOSING, "never": NEVER}
+LINES = ("الكافيين: مراجعة علمية لـ 48 دراسة على رياضيين لقت إن اللي أخدوا كافيين اشتكوا من سرعة ضربات القلب "
+         "والأرق والقلق أكتر من اللي أخدوا حبوب وهمية، وكل ما الجرعة زادت الأعراض زادت.")
 ANSWER = {"verdict": "post", "summary_ar": "مراجعة لـ 48 دراسة عن أعراض الكافيين عند الرياضيين.",
           "reason_ar": "فيها أثر واضح على ناس حقيقيين.", "to_check_ar": "الجرعات المدروسة قد إيه.", "post_ar": LINES}
 NOTHING = {"verdict": "nothing", "summary_ar": "مراجعة عن الأطفال المبتسرين.", "reason_ar": "مش عن مكمل بيتبلع.",
@@ -104,13 +107,15 @@ def test_the_reader_is_given_the_pubmed_record_and_nothing_about_the_product():
                   "CONCLUSIONS: Caffeine intake in athletes increases the likelihood of side effects",
                   "from this abstract only"):
         assert words in text, words
-    assert "سليمو" not in text and CLOSING not in text            # the product's words never reach the reader
+    for words in ("سليمو", OPENING, CARE, "100 ج.م", "shop.example.test", CLOSING):
+        assert words not in text, words                           # the product's words never reach the reader
 
 
 def test_the_rules_keep_the_draft_to_the_abstract_and_away_from_the_product():
     for words in ("Use only what the abstract says", 'Never turn "may increase" into "increases"',
                   "never names or hints at any product, brand, company or competitor", "never calls anything safe",
-                  "Do not write the source, a link or anything about the owner's product",
+                  "Do not write the source, a link, a price or anything about the owner's product",
+                  'never address the reader\'s health or body ("if you have ...")', "and never recommend anything",
                   "nothing is published without him"):
         assert words in wd.SYSTEM, words
     assert wd.SCHEMA["properties"]["verdict"]["enum"] == ["post", "nothing"]
@@ -196,16 +201,23 @@ def test_the_products_own_list_refuses_safer_and_better_and_lets_a_side_effect_t
 
 
 # ───────────────────────────── the post, put together ─────────────────────────────
-def test_the_post_ends_with_the_products_line_the_reference_its_link_and_the_fixed_line():
-    post = wd.compose("  الكافيين وضربات القلب؟ \n\n مراجعة علمية لقت كذا. ", {**REVIEW, "name_ar": "الكافيين", **PRODUCT})
+def test_the_post_sells_opening_finding_product_proof_doctor_price_and_the_fixed_line():
+    post = wd.compose("  الكافيين: مراجعة علمية لقت كذا. \n\n وكل ما الجرعة زادت الأعراض زادت. ",
+                      {**REVIEW, "name_ar": "الكافيين", **PRODUCT})
     assert post.splitlines() == [
-        "الكافيين وضربات القلب؟",
-        "مراجعة علمية لقت كذا.",
+        OPENING,
+        "الكافيين: مراجعة علمية لقت كذا.",
+        "وكل ما الجرعة زادت الأعراض زادت.",
         "سليمو خالي من الكافيين.",
-        "المصدر: Sports Med، 2026. https://pubmed.ncbi.nlm.nih.gov/42033594/",
+        "الدليل: Sports Med، 2026. https://pubmed.ncbi.nlm.nih.gov/42033594/",
+        CARE,
+        "العلبة 100 ج.م، والدفع لما تستلموا.",
+        "اطلبوا من هنا: https://shop.example.test/p?utm_source=facebook&utm_medium=page",
         CLOSING]
     bare = {**REVIEW, "journal": None, "published_on": None}
-    assert wd.source_line(bare) == "المصدر: https://pubmed.ncbi.nlm.nih.gov/42033594/"     # the link is never left out
+    assert wd.source_line(bare) == "الدليل: https://pubmed.ncbi.nlm.nih.gov/42033594/"     # the link is never left out
+    no_care = wd.compose("سطر", {**REVIEW, "name_ar": "الكافيين", **PRODUCT, "care_ar": None})
+    assert CARE not in no_care and len(no_care.splitlines()) == 7                          # a product may have none
 
 
 def test_a_review_worth_a_post_is_drafted_with_its_reference():
@@ -214,9 +226,10 @@ def test_a_review_worth_a_post_is_drafted_with_its_reference():
     assert wd.draft_one(state, "rv-1", "42033594", drafter=drafter) == "post"
     row = state.rows[("rv-1", "42033594")]
     assert row["status"] == "ready" and row["verdict"] == "post" and row["model"] == "claude-opus-5-5"
-    assert row["post_ar"].startswith(LINES.splitlines()[0])
-    assert "سليمو خالي من الكافيين." in row["post_ar"] and row["post_ar"].endswith(CLOSING)
-    assert "https://pubmed.ncbi.nlm.nih.gov/42033594/" in row["post_ar"]
+    lines = row["post_ar"].splitlines()
+    assert lines[:3] == [OPENING, LINES, "سليمو خالي من الكافيين."] and lines[-1] == CLOSING
+    assert lines[3] == "الدليل: Sports Med، 2026. https://pubmed.ncbi.nlm.nih.gov/42033594/"
+    assert lines[4:7] == [CARE, *OFFER.splitlines()]                                  # then the doctor line and the price
     assert len(drafter.asked) == 1 and row["error"] is None
     assert wd.draft_one(state, "rv-1", "42033594", drafter=drafter) == "skipped"     # never drafted twice
 
@@ -271,7 +284,7 @@ def test_a_draft_reaches_only_the_watch_ingredients_own_people_in_two_messages()
     assert "Sports Med · Sep 2026 · Systematic Review, Meta-Analysis" in reading
     assert f"<b>الخلاصة:</b> {ANSWER['summary_ar']}" in reading and "ما تتنشرش غير بموافقتك" in reading
     assert '<a href="https://pubmed.ncbi.nlm.nih.gov/42033594/">Open the reference</a>' in reading
-    assert post == state.rows[("rv-1", "42033594")]["post_ar"]               # the post alone, ready to copy
+    assert post == state.rows[("rv-1", "42033594")]["post_ar"].replace("&", "&amp;")     # the post alone, ready to copy
     assert "preterm" not in reading + post                                   # the one not worth a post is told to nobody
     assert wd.run(state, Notifier(s, s.settings()), drafter=answers()) == "0 reviews read, 0 worth a post, 0 drafts told"
     assert len(s.notification) == 2 and "caffeine" not in words              # the public log names no ingredient
@@ -304,7 +317,7 @@ def test_what_telegram_refused_is_sent_by_the_next_run_without_asking_the_reader
     row = state.rows[("rv-1", "42033594")]
     assert row["told_at"] and row["post_told_at"] is None
     assert wd.run(state, Notifier(s, s.settings()), drafter=answers()).endswith("1 draft told")
-    assert [n["summary"] for n in s.notification][-1] == row["post_ar"] and len(s.notification) == 2
+    assert s.notification[-1]["summary"] == row["post_ar"].replace("&", "&amp;") and len(s.notification) == 2
 
 
 def test_a_run_that_cannot_reach_the_reader_drafts_nothing_and_still_tells_what_is_ready():
