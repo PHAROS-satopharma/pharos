@@ -71,7 +71,7 @@ function AskForm({
 }) {
   const qc = useQueryClient();
   const today = cairoToday();
-  const ingredients = useIngredientList();
+  const ingredients = useIngredientList({ pvOnly: true });
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [fromEurd, setFromEurd] = useState(false);
@@ -233,7 +233,7 @@ export function Packs() {
   const [error, setError] = useState<string | null>(null);
   const [kind, setKind] = useState<PackKind>('psur');
   const [ingredient, setIngredient] = useState('');
-  const ingredients = useIngredientList();
+  const ingredients = useIngredientList({ pvOnly: true });
   const only = canReview && kind === 'psur' ? ingredient : '';
   const onlyName = (ingredients.data ?? []).find((i) => i.id === only)?.inn_en ?? '';
   const shown = useMemo(() => packsOf(packs.data ?? [], only), [packs.data, only]);

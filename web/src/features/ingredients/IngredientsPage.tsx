@@ -86,7 +86,7 @@ export function IngredientsPage() {
           await supabase
             .from('ingredient')
             .select(
-              'id,inn_en,atc_code,wikidata_qid,rxcui,active,confirmed_by,confirmed_at,created_at,' +
+              'id,inn_en,atc_code,wikidata_qid,rxcui,active,lane,confirmed_by,confirmed_at,created_at,' +
                 'ingredient_term(id,ingredient_id,lang,country_code,term,kind,mode,exclusions,source,verified_by,verified_at)',
             )
             .order('inn_en'),
@@ -256,6 +256,12 @@ export function IngredientsPage() {
                           )}
                           {ofClass.length ? ` · ${ofClass.map((c) => c.name_en).join(', ')}` : ''}
                         </span>
+                        {i.lane === 'watch' ? (
+                          <span className="cell-sub">
+                            Product watch: not pharmacovigilance. It is in no report and takes no decision; its
+                            notices and studies go on Telegram only to the people subscribed to it by name.
+                          </span>
+                        ) : null}
                         <Readiness ingredientId={i.id} active={i.active} />
                         <MatchAudit ingredientId={i.id} active={i.active} />
                       </td>

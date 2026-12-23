@@ -133,6 +133,7 @@ def gather(db: Any, month: Month) -> dict:
                     where re.issue_id = v.id order by re.created_at desc limit 1) as decision
              from v_issue_table v join issue i on i.id = v.id
             where i.created_at >= %(a)s and i.created_at < %(b)s
+              and not issue_watch_only(i.id)       -- the product watch lane (0117) is not pharmacovigilance's
             order by v.first_date nulls last, i.created_at""", p)
     reviews = db.fetchall(
         """select re.created_at, re.from_status::text as from_status, re.to_status::text as to_status,

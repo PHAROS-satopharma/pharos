@@ -76,13 +76,14 @@ def waiting(db: Any) -> int:
 
 
 def watched_ingredients(db: Any) -> list[dict]:
-    """The active ingredients with every name they are known by (lower case), for the prompt and the match."""
+    """The active pharmacovigilance ingredients with every name they are known by (lower case), for the prompt
+    and the match. An ingredient of the product watch lane (0117) is no case's ingredient."""
     rows = db.fetchall(
         """select i.id, i.inn_en,
                   coalesce(array_agg(distinct lower(t.term)) filter (where t.term is not null), '{}') as terms
              from ingredient i
              left join ingredient_term t on t.ingredient_id = i.id
-            where i.active
+            where i.active and i.lane <> 'watch'
             group by i.id, i.inn_en
             order by i.inn_en""")
     return [{"id": str(r["id"]), "inn_en": r["inn_en"],

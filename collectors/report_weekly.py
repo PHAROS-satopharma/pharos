@@ -475,8 +475,9 @@ def gather_week(db: Any, week: Week | Day) -> dict:
     screen_reader() of migration 0040 lets the report read the screen). Nothing filters by run.trigger."""
     a, b = week.bounds_utc()
     days = {"f": week.start, "t": week.end}
+    # The report is pharmacovigilance's: an ingredient of the product watch lane (0117) is never in it.
     ingredients = db.fetchall(
-        "select id::text as id, inn_en from ingredient where active order by lower(inn_en), id")
+        "select id::text as id, inn_en from ingredient where active and lane <> 'watch' order by lower(inn_en), id")
     screens = []
     for ing in ingredients:
         p = dict(days, i=ing["id"])

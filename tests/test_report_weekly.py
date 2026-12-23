@@ -551,6 +551,13 @@ def test_gather_never_filters_by_run_trigger():
     assert db.sql and not any("trigger" in s for s in db.sql)
 
 
+def test_the_report_lists_only_pharmacovigilance_ingredients():
+    # 0117: an ingredient of the product watch lane is never read for the daily or the weekly report.
+    db, _ = _data()
+    (listed,) = [" ".join(q.split()) for q in db.sql if "from ingredient where active" in q]
+    assert "where active and lane <> 'watch'" in listed
+
+
 def test_assemble_answers_every_section():
     _, data = _data()
     summary = dict(data["summary"])

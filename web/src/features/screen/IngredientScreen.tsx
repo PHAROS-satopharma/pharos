@@ -1,9 +1,10 @@
-import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { createContext, useContext, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import '../../styles/screen.css';
 import '../../styles/papers.css';
-import { errorMessage } from '../../lib/api';
+import { errorMessage, unwrap } from '../../lib/api';
+import { supabase } from '../../lib/supabase';
 import { formatDate, formatDateTime, formatNumber } from '../../lib/format';
 import { DOC_TYPE_LABEL, languageName } from '../../lib/labels';
 import { safeHref } from '../../lib/safeHref';
@@ -51,6 +52,23 @@ const PAGE_KIND: Record<PageKind, string> = {
 
 const plural = (n: number, one: string, many: string) => `${formatNumber(n)} ${n === 1 ? one : many}`;
 
+/**
+ * True on the screen of an ingredient of the product watch lane (ingredient.lane = 'watch', migration 0117). Its
+ * notices and papers take no pharmacovigilance decision (the database refuses one), so no decision is offered.
+ */
+const WatchLane = createContext(false);
+
+function useWatchLane(id: string | undefined) {
+  return useQuery({
+    queryKey: ['ingredient-lane', id],
+    enabled: Boolean(id),
+    staleTime: 5 * 60_000,
+    queryFn: async () =>
+      (unwrap<{ lane: string } | null>(await supabase.from('ingredient').select('lane').eq('id', id ?? '').maybeSingle())
+        ?.lane ?? 'pv') === 'watch',
+  });
+}
+
 /** One active ingredient across every source, for the days she chooses (/ingredients/:id?from=&to=). */
 export function IngredientScreen() {
   const { id } = useParams();
@@ -62,6 +80,7 @@ export function IngredientScreen() {
   const key = screenKey(id ?? '', range.from, range.to);
   const setRange = (from: string, to: string) => setSearch({ from, to });
   const ing = screen.data?.ingredient;
+  const watch = useWatchLane(id).data === true;
 
   return (
     <div className="page scr">
@@ -83,7 +102,16 @@ export function IngredientScreen() {
       ) : screen.isError ? (
         <ErrorNote title="This ingredient could not be screened." error={screen.error} onRetry={() => void screen.refetch()} />
       ) : (
-        <Body data={screen.data} queryKey={key} from={range.from} to={range.to} />
+        <WatchLane.Provider value={watch}>
+          {watch ? (
+            <Notice tone="info">
+              Product watch: this ingredient is not pharmacovigilance. It is in no daily or weekly report and its
+              notices take no decision. Its notices and new studies go on Telegram only to the people subscribed
+              to it by name.
+            </Notice>
+          ) : null}
+          <Body data={screen.data} queryKey={key} from={range.from} to={range.to} />
+        </WatchLane.Provider>
       )}
     </div>
   );
@@ -312,6 +340,7 @@ function MentionItem({
   findings: Findings;
   queryKey: readonly unknown[];
 }) {
+  const watch = useContext(WatchLane);
   const href = safeHref(m.link);
   const sections = Array.isArray(m.sections) ? m.sections.filter((s) => typeof s === 'string') : [];
   const byClass = relationTag(m);
@@ -358,7 +387,9 @@ function MentionItem({
       {!href && (m.email_id || m.email_r2_key) ? (
         <ReadEmail emailId={m.email_id} r2Key={m.email_r2_key} title={m.title} lang={m.lang} />
       ) : null}
-      <DecisionButtons mention={m} queryKey={queryKey} finding={m.issue_id ? (findings[m.issue_id] ?? null) : null} />
+      {watch ? null : (
+        <DecisionButtons mention={m} queryKey={queryKey} finding={m.issue_id ? (findings[m.issue_id] ?? null) : null} />
+      )}
     </li>
   );
 }
@@ -534,6 +565,7 @@ function PaperItem({
   papersKey: readonly unknown[];
   onDecision: (issueId: string, d: Decision) => void;
 }) {
+  const watch = useContext(WatchLane);
   const pubmed = safeHref(p.pubmed_url);
   const pmc = safeHref(p.pmc_url);
   const oa = state?.open_access ?? null;
@@ -607,7 +639,7 @@ function PaperItem({
           ) : null}
         </p>
       ) : null}
-      {state ? (
+      {state && !watch ? (
         <DecisionButtons
           mention={state}
           queryKey={queryKey}
