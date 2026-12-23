@@ -68,8 +68,9 @@ jobs:
   collect:
     runs-on: ubuntu-24.04
     # daily and literature: 80, for the drug classes before the collection and the check of the past after it;
-    # every run but the weekly one keeps 20 minutes for a pack asked for on Reports (the last step), so 60 by default
-    timeout-minutes: ${{ (github.event.client_payload.schedule == 'weekly') && 90 || (github.event_name == 'workflow_dispatch' && 120 || ((github.event.schedule == '31 2 * * *' || github.event.schedule == '41 10,18,22 * * *' || github.event.client_payload.schedule == 'daily' || github.event.client_payload.schedule == 'literature') && 80 || 60)) }}
+    # the four-hourly run: 95, the sum of its steps' own limits (setup 3, collection 28 and its end, cases 20,
+    # quality drafts 10, product watch drafts 10, a pack asked for on Reports 20), so no late step is cut by the job
+    timeout-minutes: ${{ (github.event.client_payload.schedule == 'weekly') && 90 || (github.event_name == 'workflow_dispatch' && 120 || ((github.event.schedule == '31 2 * * *' || github.event.schedule == '41 10,18,22 * * *' || github.event.client_payload.schedule == 'daily' || github.event.client_payload.schedule == 'literature') && 80 || 95)) }}
     env:
       # The collectors stop starting new notices and sources this many minutes in, so the run ends
       # cleanly (screening log, alerts, digest) instead of being killed by the timeout above.
