@@ -71,7 +71,7 @@ jobs:
     # coding 15, full text 15, a pack 20 and the short lists between them; by hand ("all"): 240, for a collection of
     # 108 and every step of the daily and four-hourly runs;
     # the four-hourly run: 95, the sum of its steps' own limits (setup 3, collection 28 and its end, cases 20,
-    # quality drafts 10, product watch drafts 10, a pack asked for on Reports 20), so no late step is cut by the job
+    # quality drafts 10, a pack asked for on Reports 20), so no late step is cut by the job
     timeout-minutes: ${{ (github.event.client_payload.schedule == 'weekly') && 90 || (github.event_name == 'workflow_dispatch' && 240 || ((github.event.schedule == '31 2 * * *' || github.event.schedule == '41 10,18,22 * * *' || github.event.client_payload.schedule == 'daily' || github.event.client_payload.schedule == 'literature') && 130 || 95)) }}
     env:
       # The collectors stop starting new notices and sources this many minutes in, so the run ends
@@ -298,21 +298,6 @@ jobs:
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
         run: python -m collectors.quality_drafts --waiting || echo "::warning::Quality drafts could not be made; the reason is on each draft."
-
-      # Drafted posts of the product watch lane (collectors/watch_drafts.py, 0118): the reviews of the rival
-      # ingredients the weekly reader kept (trials.yml) are read, and a draft worth a post goes on Telegram to the
-      # people subscribed to the watch ingredient by name. One query when nothing waits. Never fails the run; the
-      # log prints counts only.
-      - name: Product watch drafts
-        if: ${{ !cancelled() && (steps.which.outputs.schedule == '4h' || steps.which.outputs.schedule == 'all') && !inputs.dry_run }}
-        timeout-minutes: 10
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-        run: python -m collectors.watch_drafts || echo "::warning::Product watch drafts could not be made; the reason is on each review."
 
       # Packs on request (collectors/report_pack.py, 0048): a PSUR pack or an inspection pack asked for on Reports
       # is made by the next run, one request per run, in at most 15 minutes (a pack not finished waits for the next

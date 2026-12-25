@@ -38,15 +38,3 @@ jobs:
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: python -m collectors.trials
-
-      # The product watch lane's own readers (collectors/product_watch.py, migration 0117): LiverTox's chapter on
-      # each watch ingredient, from its PubMed book record, and the FDA's food and supplement reports that name
-      # it. Seconds a week. It runs even when a trial search failed above; the log prints counts only.
-      - name: Product watch (LiverTox, FDA supplement reports)
-        if: always()
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          NCBI_API_KEY: ${{ secrets.NCBI_API_KEY }}
-          OPENFDA_API_KEY: ${{ secrets.OPENFDA_API_KEY }}
-        run: python -m collectors.product_watch
