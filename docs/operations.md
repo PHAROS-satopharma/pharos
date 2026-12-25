@@ -13,7 +13,7 @@ marked Cairo. Cairo is UTC+2 in winter and UTC+3 in summer.
 | `collect.yml`, schedule **literature** | 10:41, 18:41 and 22:41 | The daily run's drug classes, NCBI literature (the enabled sources of kind literature) and up to 15 minutes of the check of the past again, so a new ingredient is ready within hours rather than after the night (owner, 6 Nov 2026); a few minutes when nothing is waiting |
 | `label-watch.yml` | Monday 03:23 | SPC / label watch: one job per label source, all at once, each with 330 minutes (13 Nov 2026) |
 | `collect.yml`, schedule **monthly** | the 1st, 01:41 | Monthly sources |
-| `trials.yml` | Wednesday 04:11 | Clinical trials of the watched ingredients from ClinicalTrials.gov (`collectors/trials.py`); only new or updated studies are fetched. Then the product watch lane's own readers (`collectors/product_watch.py`): LiverTox, the FDA's food and supplement reports and the reviews of the rival ingredients, seconds a week. The posts drafted from those reviews go out with the next 4-hourly collection (`collectors/watch_drafts.py`) |
+| `trials.yml` | Wednesday 04:11 | Clinical trials of the watched ingredients from ClinicalTrials.gov (`collectors/trials.py`); only new or updated studies are fetched. |
 | `report.yml` | Sunday, 05:00 Cairo | Weekly report (XLSX + PDF) for the week that has just ended, Sunday to Saturday |
 | `report.yml` | Every day, 07:00 Cairo | Daily report (XLSX + PDF) of the day before, Cairo midnight to midnight |
 | `db-backup.yml`, backup | nightly 00:13 | `pg_dump` → gzip → age → R2 `backups/<date>.sql.gz.age` (plain `.sql.gz` with a warning while `BACKUP_AGE_RECIPIENT` is unset) |
@@ -1306,6 +1306,12 @@ ingredient, from ClinicalTrials.gov, the registry of the U.S. National Library o
   for that ingredient, and is tried again the next week.
 
 ## The product watch lane
+
+**Stopped on the owner's word, 25 December 2026** (migration 0122). Garcinia cambogia and its rival ingredients are
+switched off, and the two steps that ran `collectors/product_watch.py` (trials.yml) and `collectors/watch_drafts.py`
+(collect.yml) are removed: nothing is searched, drafted or told on Telegram for the lane. Nothing was deleted. To
+start it again: `active = true` on the lane's ingredients and on `watch_rival`, by a migration, and the two steps put
+back. What follows describes the lane as it ran.
 
 The owner's decision (23 December 2026): an ingredient of one of the company's food supplements, Garcinia
 cambogia, is watched in PHAROS without being pharmacovigilance. Migration 0117 adds `ingredient.lane`: `pv` (every
