@@ -212,6 +212,18 @@ def test_one_item_per_paper_with_ncbis_fields_and_the_preprint_flag(tmp_path):
     assert not any(it.structured["preprint"] for k, it in by.items() if k != "PPR1350007")
 
 
+@pytest.mark.parametrize("sent, read", [
+    # as Europe PMC sent PMID 43214619 on 31 Dec 2026: the mark-up of a title comes as character codes
+    ("Acute Onset Psychotic-Like Symptoms Following &lt;i&gt;Garcinia cambogia&lt;/i&gt; Use: A Case Report.",
+     "Acute Onset Psychotic-Like Symptoms Following Garcinia cambogia Use: A Case Report."),
+    ("Resistance:&amp;nbsp;&lt;i&gt;In Vitro&lt;/i&gt;&amp;nbsp;Activity", "Resistance: In Vitro Activity"),
+    ("CO&lt;sub&gt;2&lt;/sub&gt; &amp; <i>in vivo</i>", "CO2 & in vivo"),
+    ("Homozygous FKRP c.1100T&gt;C, stones &gt;10 mm", "Homozygous FKRP c.1100T>C, stones >10 mm"),
+])
+def test_a_title_is_plain_words(sent, read):
+    assert europepmc._text(sent) == read
+
+
 def test_the_abstract_a_case_from_a_preprint_is_read_from(tmp_path):
     rec = {"id": "PPR1350007", "source": "PPR", "title": "Carvedilol <i>in vivo</i>",
            "abstractText": "<title>Abstract</title> <p>First   paragraph.</p><h4>Methods</h4><p>Second.</p>"}

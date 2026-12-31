@@ -58,6 +58,7 @@ Options:
 from __future__ import annotations
 
 import dataclasses
+import html
 import logging
 import re
 import time
@@ -92,7 +93,7 @@ GAP_S = 0.5                   # two requests a second
 CASE_REPORT_TYPES = frozenset({"case reports", "case-report"})
 _ID = re.compile(r"^[A-Za-z0-9]{1,40}$")
 _SRC = re.compile(r"^[A-Z]{3}$")
-_TAG = re.compile(r"</?(?:i|b|u|em|strong|sup|sub|sc|span)\b[^>]*>", re.IGNORECASE)
+_TAG = re.compile(r"</?(?:i|b|u|em|strong|sup|sub|sc|span|italic|bold)\b[^>]*>", re.IGNORECASE)
 _clock = time.monotonic       # replaced by tests
 
 
@@ -204,14 +205,16 @@ def abstract(ctx: FetchContext, europepmc_id: str) -> str:
         return ""
     rec = rows[0]
     paragraphs = re.split(r"<(?:/p|/title|/h\d|br\s*/?)>", str(rec.get("abstractText") or ""), flags=re.IGNORECASE)
-    lines = [_text(rec.get("title"))] + [" ".join(re.sub(r"<[^>]+>", " ", p).split()) for p in paragraphs]
+    lines = [_text(rec.get("title"))] + [_text(re.sub(r"<[^>]+>", " ", p)) for p in paragraphs]
     return "\n".join(x for x in lines if x)
 
 
 # ───────────────────────────── papers ─────────────────────────────
 
 def _text(value: Any) -> str:
-    return " ".join(_TAG.sub("", str(value or "")).split())
+    """Plain words. Europe PMC writes the mark-up of an abstract as tags (``<i>``) and that of a title as character
+    codes (``&lt;i&gt;Garcinia cambogia&lt;/i&gt;``, some coded twice: ``&amp;nbsp;``), so the codes are read first."""
+    return " ".join(_TAG.sub("", html.unescape(html.unescape(str(value or "")))).split())
 
 
 def _case_report(pubtype: list[str], title: str) -> dict | None:

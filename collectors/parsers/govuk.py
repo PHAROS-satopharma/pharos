@@ -64,6 +64,8 @@ SEARCH_FIELDS = "title,link,public_timestamp,description,alert_type"
 PAGE = 100
 MAX_PAGES = 40              # 4,000 items: the whole list is 1,465 alerts (6 Nov 2026)
 OVERLAP = timedelta(days=14)
+TYPED_DAYS = timedelta(days=31)   # how long before its publishing a notice may say it was issued
+MOVED_TO_GOVUK = 2014             # the year MHRA's older notices were moved to GOV.UK
 
 
 def path_of(url: str) -> str:
@@ -181,6 +183,22 @@ def read_roundup(ctx: FetchContext, item: Item, source: SourceConfig) -> list[It
     return roundup_letters(data, item, source)
 
 
+def issued_on(data: dict) -> date | None:
+    """The day MHRA issued a notice: the date typed on it, unless GOV.UK's own stamp proves it mistyped.
+
+    MHRA types ``issued_date`` by hand and gets the year wrong a few times a year, mostly in January: the Class 4
+    notice EL (26)A/40 of 1 October 2026 says 2025, the field safety notices of 22 December 2026 say 2028. GOV.UK
+    stamps ``first_published_at`` itself. A typed date after that day, or more than ``TYPED_DAYS`` before it, gives
+    way to the stamp: a letter of this month dated last year would be filed as history and never alert. Notices
+    moved to GOV.UK in 2014 keep the typed date, because their stamp is the day of the move.
+    """
+    typed = parse_date(((data.get("details") or {}).get("metadata") or {}).get("issued_date"))
+    stamp = parse_date(data.get("first_published_at"))
+    if typed is None or stamp is None or stamp.year <= MOVED_TO_GOVUK:
+        return typed or stamp
+    return typed if timedelta(days=-1) <= stamp - typed <= TYPED_DAYS else stamp
+
+
 def roundup_letters(data: dict, roundup: Item, source: SourceConfig) -> list[Item]:
     """One ``dhpc`` Item per letter listed in a Safety Roundup's DHPC section. Pure: no network."""
     details = (data or {}).get("details") or {}
@@ -194,8 +212,7 @@ def roundup_letters(data: dict, roundup: Item, source: SourceConfig) -> list[Ite
                    None)
     if heading is None:
         return []
-    issued = (parse_date((details.get("metadata") or {}).get("issued_date"))
-              or parse_date(data.get("first_published_at")) or roundup.published)
+    issued = issued_on(data) or roundup.published
     name = clean(data.get("title")) or roundup.title
     out: list[Item] = []
     seen: set[str] = set()
@@ -235,8 +252,7 @@ def apply_content(item: Item, data: dict, source: SourceConfig) -> Item:
     description = (data.get("description") or "").strip()
     item.body_text = "\n\n".join(x for x in (description, text) if x) or item.body_text
     item.title = (data.get("title") or item.title).strip()
-    item.published = (parse_date(metadata.get("issued_date"))
-                      or parse_date(data.get("first_published_at")) or item.published)
+    item.published = issued_on(data) or item.published
     alert_type = metadata.get("alert_type")
     mapping = {**ALERT_TYPES, **(source.options.get("alert_types") or {})}
     if alert_type and alert_type in mapping:

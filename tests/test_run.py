@@ -483,6 +483,35 @@ def test_an_attachment_behind_a_bot_check_is_skipped_not_the_source(tmp_path):
     assert "Lornoxicam" in atts[0]["text"]
 
 
+def test_a_word_attachment_is_read_and_a_damaged_one_never_loses_the_notice():
+    import io
+    import zipfile
+
+    from collectors.cases.content import DOCX
+    from collectors.core.models import Fetched, Item
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml",
+                   '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+                   "<w:p><w:r><w:t>Recall of lornoxicam 8 mg</w:t></w:r></w:p></w:body></w:document>")
+    files = {"https://assets.example.test/letter.docx": buf.getvalue(),
+             "https://assets.example.test/broken.docx": b"PK\x03\x04 not a Word file"}
+
+    class Ctx:
+        def get(self, url, accept=None):
+            return Fetched(200, url, files[url], DOCX)
+
+    store = MemoryStore()
+    runner = Runner(store, Ctx(), Notifier(store, store.settings(), telegram=ExplodingTelegram()),
+                    store.settings())
+    item = Item(external_id="x", url="https://www.gov.uk/x", title="x", published=None,
+                doc_type="recall", lang="en", attachment_urls=list(files))
+    good, bad = runner._attachments(item, "en")
+    assert good["text"] == "Recall of lornoxicam 8 mg" and good["extraction"] == "text" and good["words"] == 5
+    assert bad["text"] == "" and bad["extraction"] == "none"
+
+
 def test_a_source_removed_during_the_run_is_skipped_and_the_run_goes_on(tmp_path):
     # 0100: a source never read can be removed on Sources while a run that listed it is going. Postgres then
     # refuses its source_run row (the foreign key); the runner skips it instead of stopping the run.
