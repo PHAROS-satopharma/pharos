@@ -41,6 +41,7 @@ import httpx
 from collectors import backfill as bf
 from collectors import reminders
 from collectors.alerts import Notifier
+from collectors.cases.content import DOCX, docx_text
 from collectors.core.archive import Archive
 from collectors.core.context import (FetchContext, FetchError, NotSetUp, ParseError, SourceBlocked,
                                      install_log_redaction, redact)
@@ -192,6 +193,13 @@ class Runner:
             elif f.is_html:
                 text = html_text(f)
                 method, words = ("html" if text else "none"), len(text.split())
+            elif f.content.startswith(b"PK\x03\x04") and (f.mime or "").lower().startswith(DOCX):
+                # MHRA attaches a letter as a Word file now and then (four from 2020 to 2024, none read).
+                try:
+                    text = docx_text(f.content)
+                except Exception as exc:  # noqa: BLE001 - a damaged Word file never loses the notice
+                    log.warning("attachment %s: the Word file could not be read: %s", url, exc)
+                method, words = ("text" if text else "none"), len(text.split())
             out.append({"url": url, "filename": _filename(f.final_url), "sha256": f.sha256,
                         "r2_key": f.r2_key, "mime": "application/pdf" if f.is_pdf else f.mime,
                         "bytes": len(f.content), "extraction": method, "words": words,

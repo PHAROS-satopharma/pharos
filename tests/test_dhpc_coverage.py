@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 
+import pytest
+
 from collectors.core.models import Item
 from collectors.core.registry import load_catalogue
 from collectors.parsers import aemps_dhpc, ansm, basg_dhpc, cbg_dhpc, govuk, lakemedelsverket, pmda
@@ -137,6 +139,33 @@ def test_mhra_roundup_letters_are_items_of_their_own():
     assert ("FORGET", api, None) in ctx.requests          # the roundup's own detail is read in full
     assert govuk.fetch_detail(ctx, CFG["mhra-alerts"], guanfacine) is guanfacine
 
+
+
+@pytest.mark.parametrize("typed, stamp, day", [
+    ("2026-01-28", "2027-01-28T14:00:00+00:00", date(2027, 1, 28)),   # last year's year, as in January
+    ("2028-12-22", "2026-12-22T16:59:28+00:00", date(2026, 12, 22)),  # the notices of 14 to 18 Dec 2026
+    ("2025-10-01", "2026-10-01T10:00:00+01:00", date(2026, 10, 1)),   # EL (26)A/40
+    ("2026-10-27", "2026-10-29T09:00:00+00:00", date(2026, 10, 27)),  # issued two days before: MHRA's own day
+    ("2026-11-02", "2026-11-10T11:26:47+00:00", date(2026, 11, 2)),
+    ("2009-05-12", "2014-12-17T00:00:00+00:00", date(2009, 5, 12)),   # moved to GOV.UK in 2014
+    ("2026-12-01", None, date(2026, 12, 1)),
+    (None, "2026-12-07T14:09:28+00:00", date(2026, 12, 7)),
+    (None, None, None),
+])
+def test_a_mistyped_mhra_date_gives_way_to_the_day_govuk_published_it(typed, stamp, day):
+    data = {"details": {"metadata": {"issued_date": typed}}, "first_published_at": stamp}
+    assert govuk.issued_on(data) == day
+
+
+def test_the_letters_of_a_roundup_typed_with_last_years_year_are_news():
+    # The letters take their day from the roundup: typed a year back, every one was history and never alerted.
+    data = json.loads(fetched("mhra-alerts/content-roundup-october-2026.json").content)
+    data["details"]["metadata"]["issued_date"] = "2025-10-27"
+    url = "https://www.gov.uk/drug-device-alerts/mhra-safety-roundup-october-2026"
+    item = Item(external_id=url, url=url, title="MHRA Safety Roundup: October 2026", published=None,
+                doc_type="newsletter", lang="en")
+    letters = govuk.roundup_letters(data, item, CFG["mhra-alerts"])
+    assert len(letters) == 8 and {i.published.year for i in letters} == {2026}
 
 
 def test_one_bad_roundup_never_loses_the_feed():
