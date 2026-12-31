@@ -39,6 +39,10 @@ def _job(row: dict) -> dict:
             "cursor_document_id": str(row["cursor_document_id"]) if row.get("cursor_document_id") else None}
 
 
+# the only note of a label run after which nothing is left to read (collectors/spc/run.py, SpcStats.error_text)
+NONE_PUBLISHED_ONLY = r"^[0-9]+ product\(s\) without label text: the regulator publishes none for them$"
+
+
 class Store:
     def __init__(self, db: Db) -> None:
         self.db = db
@@ -110,6 +114,17 @@ class Store:
     def finish_run(self, run_id: str, ok: bool) -> None:
         self.db.execute("update run set finished_at = now(), ok = %(ok)s where id = %(id)s",
                         {"ok": ok, "id": run_id})
+
+    def label_watch_done(self, source_id: str, days: int = 3) -> bool:
+        """This label source's weekly job finished well in the last ``days`` days, with nothing left to read
+        again (a product whose regulator publishes no label is not left over)."""
+        row = self.db.fetchone(
+            """select exists (select 1 from source_run sr join run r on r.id = sr.run_id
+                               where sr.source_id = %(s)s and r.schedule = 'weekly' and r.ok
+                                 and sr.finished_at is not null and (sr.error is null or sr.error ~ %(n)s)
+                                 and sr.started_at > now() - make_interval(days => %(d)s)) as done""",
+            {"s": source_id, "d": days, "n": NONE_PUBLISHED_ONLY})
+        return bool(row["done"])
 
     def start_source_run(self, run_id: str, source_id: str) -> str:
         row = self.db.fetchone(
