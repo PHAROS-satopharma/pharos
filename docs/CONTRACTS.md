@@ -152,8 +152,7 @@ keeps httpx/httpcore at WARNING and redacts each log record.
 | cbg-news | cbg | A2 |
 | cbg-dhpc | cbg_dhpc | A2 |
 | mpa-news | lakemedelsverket | A2 |
-| tga-alerts, tga-updates | tga | A2 |
-| fimea-email, tga-email | email_inbox | A2 |
+| fimea-email, tga-email, tga-alerts, tga-updates (the last two read their part of `tga-email`'s mail) | email_inbox | A2 |
 | ema-prac, who-alerts, eda-eg, sfda-sa, jfda-jo, uae-mohap, uae-ede | prac / who_alerts / generic_html / ede | A2 |
 | (user-added sources) | feed or generic_html | A1 / A2 |
 

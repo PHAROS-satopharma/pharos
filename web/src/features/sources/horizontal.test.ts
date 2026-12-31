@@ -237,13 +237,22 @@ describe('sourceLabel', () => {
 
 describe('sourceLabels', () => {
   it('tells apart two sources of one card that would read the same', () => {
-    const alerts = src('tga-alerts', 'TGA', { url: 'https://www.tga.gov.au/news/safety-alerts' });
-    const updates = src('tga-updates', 'TGA', { url: 'https://www.tga.gov.au/news/safety-updates' });
-    const mail = src('tga-email', 'TGA', { channel: 'email', url: 'https://www.tga.gov.au/news/safety-alerts' });
-    const labels = sourceLabels([alerts, updates, mail], []);
-    expect(labels.get('tga-alerts')).toBe('Safety notices · tga.gov.au · safety alerts');
-    expect(labels.get('tga-updates')).toBe('Safety notices · tga.gov.au · safety updates');
-    expect(labels.get('tga-email')).toBe('Safety notices by e-mail · tga.gov.au');
+    // TGA's three lists all come by e-mail since 0124: two of them stand for one page of hers
+    const mailed = (id: string, url: string) => src(id, 'TGA', { channel: 'email', url });
+    const alerts = mailed('tga-alerts', 'https://www.tga.gov.au/news/safety-alerts');
+    const updates = mailed('tga-updates', 'https://www.tga.gov.au/news/safety-updates');
+    const rest = mailed('tga-email', 'https://www.tga.gov.au/safety/recalls-and-other-market-actions/market-actions');
+    const bare = sourceLabels([alerts, updates, rest], []);
+    expect(bare.get('tga-alerts')).toBe('Safety notices by e-mail · tga.gov.au · safety alerts');
+    expect(bare.get('tga-updates')).toBe('Safety notices by e-mail · tga.gov.au · safety updates');
+    expect(bare.get('tga-email')).toBe('Safety notices by e-mail · tga.gov.au · market actions');
+    const labels = sourceLabels([alerts, updates, rest], [
+      page('TGA', 3, ['tga-alerts', 'tga-email'], { label: 'Safety alerts, safety updates and recalls' }),
+      page('TGA', 4, ['tga-updates'], { label: 'Safety updates' }),
+    ]);
+    expect(labels.get('tga-alerts')).toBe('Safety alerts, safety updates and recalls · safety alerts');
+    expect(labels.get('tga-email')).toBe('Safety alerts, safety updates and recalls · market actions');
+    expect(labels.get('tga-updates')).toBe('Safety updates');
   });
 
   it('leaves a label alone when no other source of the card shares it', () => {

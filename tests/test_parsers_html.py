@@ -13,7 +13,7 @@ import pytest
 
 from collectors.parsers import (aifa, ansm, bfarm_risk, cbg, dkma, ede, email_inbox, famhp,
                                 generic_html, hpra, ima_is, infarmed, lakemedelsverket, lu_sante,
-                                medsafe, mfds, noma, pmda, prac, swissmedic, tga, who_alerts)
+                                medsafe, mfds, noma, pmda, prac, swissmedic, who_alerts)
 from collectors.core.models import Fetched, Item
 from collectors.parsers._html_util import local_date
 from collectors.parsers.base import FetchError, NotSetUp, ParseError, SourceBlocked
@@ -1080,14 +1080,6 @@ def test_cbg_server_html_has_no_items_and_dates_come_from_path():
     assert cbg.parse_rendered(fixture("cbg-news/list.html"),
                               "https://www.cbg-meb.nl/actueel/nieuws", src) == []
     assert cbg.date_from_path("https://www.cbg-meb.nl/actueel/nieuws/2026/10/30/x") == date(2026, 10, 30)
-
-
-def test_tga_page_options():
-    alerts = tga.options_for(source("tga-alerts", "https://www.tga.gov.au/safety/safety-alerts"))
-    updates = tga.options_for(source("tga-updates", "https://www.tga.gov.au/news/safety-updates"))
-    assert alerts["browser"] is True and alerts["doc_type"] == "safety_alert"
-    assert "safety-alerts" in alerts["link_pattern"]
-    assert updates["doc_type"] == "safety_update" and "safety-updates" in updates["link_pattern"]
 
 
 # ───────────────────────────── e-mail ─────────────────────────────
