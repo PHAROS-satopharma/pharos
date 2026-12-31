@@ -308,7 +308,10 @@ sources:
     languages: [en]
     schedule: daily
     expected_max_gap_days: 21
-    options: {lookback_days: 45, page_size: 100}
+    # The whole kept history every day (nine requests), not 45 days: openFDA adds recalls late, under an old report
+    # date, so 11 of the 12-month list were never seen by a 45-day look-back (weekly list check, 29 Nov to
+    # 27 Dec 2026). One already stored costs nothing, and one dated long ago is stored as history, never alerted.
+    options: {lookback_days: 372, page_size: 100}
 
   # FDA's own e-mail lists are published as public RSS feeds on GovDelivery (public.govdelivery.com), which
   # answers our servers although fda.gov does not. Each entry carries the whole bulletin, so the entry page
@@ -1063,7 +1066,7 @@ sources:
     languages: [en, bg, cs, da, de, el, es, et, fi, fr, ga, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, sk, sl, sv]
     schedule: 4h
     expected_max_gap_days: 45
-    notes: Live probe 5 Nov 2026 read 159 documents (signals and meeting highlights); switched on by migration 0021. The English original is screened; the translations are linked. Since 5 Nov 2026 it also reads the PRAC meeting agendas and minutes (the early warning).
+    notes: Live probe 5 Nov 2026 read 159 documents (signals and meeting highlights); switched on by migration 0021. The English original is screened; the translations are linked. Since 5 Nov 2026 it also reads the PRAC meeting agendas and minutes (the early warning), and since 31 Dec 2026 from each meeting's own page.
 
   - id: who-alerts
     regulator: WHO

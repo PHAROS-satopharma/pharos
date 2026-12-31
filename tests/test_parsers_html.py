@@ -759,6 +759,66 @@ def test_prac_revised_agenda_is_a_new_item():
     assert set(after) - {new.external_id} == set(before) - {pdf}   # the other agendas and minutes are unchanged
 
 
+# On 14 Dec 2026 EMA replaced the one page that listed every PRAC agenda. The reader found nothing on it, wrote a
+# warning in a green run, and nobody saw it for 17 days: EMA revised the 31 August - 3 September agenda on 15 Dec.
+_EVENT = "https://www.ema.europa.eu/en/events/pharmacovigilance-risk-assessment-committee-prac-"
+_TODAY = date(2026, 12, 31)
+
+
+def _meeting_routes(**extra) -> dict:
+    return {prac.EVENTS: "ema-prac/events.json",
+            _EVENT + "23-26-november-2026": "ema-prac/meeting_november.html",
+            _EVENT + "31-august-3-september-2026": "ema-prac/meeting_september.html",
+            _EVENT + "26-29-october-2026": b"<html><body><main>no documents yet</main></body></html>",
+            _EVENT + "28-september-1-october-2026": b"<html><body><main>no documents yet</main></body></html>",
+            **extra}
+
+
+def test_prac_meeting_pages_come_from_emas_events_file():
+    data = json.loads(fixture("ema-prac/events.json"))
+    pages = prac.meeting_pages(data, _TODAY)
+    # newest first; the January meeting is 11 days away (its last day is the 14th), so it is not read yet
+    assert [p.removeprefix(_EVENT) for p in pages] == [
+        "23-26-november-2026", "26-29-october-2026", "28-september-1-october-2026", "31-august-3-september-2026"]
+    assert prac.meeting_pages(data, date(2027, 1, 11))[0] == _EVENT + "11-14-january-2027"
+
+
+def test_prac_agendas_and_minutes_are_read_from_each_meetings_page():
+    ctx = FakeCtx(_meeting_routes())
+    ctx.list_errors = []
+    items = prac.list_meetings(ctx, source("ema-prac", PRAC), prac.EVENTS, _TODAY)
+    base = "https://www.ema.europa.eu/en/documents/"
+    assert [(i.structured["kind"], i.published, i.external_id) for i in items] == [
+        ("prac_agenda", date(2026, 11, 23), base + "agenda/agenda-prac-meeting-23-26-november-2026_en.pdf"),
+        ("prac_agenda", date(2026, 12, 15),
+         base + "agenda/agenda-prac-meeting-31-august-3-september-2026_en.pdf#updated-2026-12-15T10:07:00Z"),
+        ("prac_minutes", date(2026, 12, 3),
+         base + "minutes/minutes-prac-meeting-31-august-3-september-2026_en.pdf#updated-2026-12-03T11:30:00Z")]
+    assert ctx.list_errors == []
+
+
+def test_prac_a_meeting_page_that_fails_is_noted_and_the_others_still_count():
+    routes = _meeting_routes()
+    routes[_EVENT + "23-26-november-2026"] = b""
+    ctx = FakeCtx(routes)
+    ctx.list_errors = []
+    real = ctx.get
+    ctx.get = lambda url, **kw: (_ for _ in ()).throw(FetchError(503, url)) if "november" in url else real(url, **kw)
+    items = prac.list_meetings(ctx, source("ema-prac", PRAC), prac.EVENTS, _TODAY)
+    assert len(items) == 2
+    assert len(ctx.list_errors) == 1 and "23-26-november-2026" in ctx.list_errors[0]
+
+
+def test_prac_no_agenda_anywhere_reaches_the_sources_screen_and_the_signals_still_count():
+    # the fault itself: a changed site must leave a note on the source (list_errors), not only a line in the log
+    ctx = FakeCtx({PRAC: "ema-prac/signals.html", prac.COMMITTEE: "ema-prac/committee_page.html",
+                   prac.EVENTS: b'{"data": [{"title": "x", "event_url": "https://www.ema.europa.eu/en/events/x"}]}'})
+    ctx.list_errors = []
+    items = prac.list_items(ctx, source("ema-prac", PRAC))
+    assert items and all(i.structured.get("kind") is None for i in items if i.structured)
+    assert len(ctx.list_errors) == 1 and "agendas and minutes not read" in ctx.list_errors[0]
+
+
 WHO = ("https://www.who.int/teams/regulation-prequalification/incidents-and-SF/"
        "full-list-of-who-medical-product-alerts")
 

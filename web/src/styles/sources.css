@@ -135,6 +135,7 @@
 .hz-page-tools {
   grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-left: -8px;
 }

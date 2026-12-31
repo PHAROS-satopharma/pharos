@@ -11,7 +11,7 @@ marked Cairo. Cairo is UTC+2 in winter and UTC+3 in summer.
 | `collect.yml`, schedule **12h** | 05:47 and 17:47 | Browser-engine sources (famhp, CBG-MEB, Läkemedelsverket, TGA) and the slower lists (EMA news, Swissmedic updates, PMDA company letters and ministry announcements) |
 | `collect.yml`, schedule **daily** | 02:31 | Drug classes from the ATC code, large JSON files (EMA medicines, Health Canada recalls), Medsafe's Prescriber Update and NCBI literature (PubMed and PubMed Central), then EMA's EURD list (`collectors/eurd.py`), herbal substances (`collectors/herbal.py`, read by Add an ingredient) and literature monitoring list (`collectors/mlm.py`), up to 15 minutes of the check of the past, and the papers' free full texts from Unpaywall (`collectors/fulltext.py`) |
 | `collect.yml`, schedule **literature** | 10:41, 18:41 and 22:41 | The daily run's drug classes, NCBI literature (the enabled sources of kind literature) and up to 15 minutes of the check of the past again, so a new ingredient is ready within hours rather than after the night (owner, 6 Nov 2026); a few minutes when nothing is waiting |
-| `label-watch.yml` | Monday 03:23 | SPC / label watch: one job per label source, all at once, each with 330 minutes (13 Nov 2026) |
+| `label-watch.yml` | Monday 03:23 | SPC / label watch: one job per label source, all at once, each with 330 minutes (13 Nov 2026). When the database's timer started it first, GitHub's late one reads only the sources that failed or left labels unread (31 Dec 2026) |
 | `collect.yml`, schedule **monthly** | the 1st, 01:41 | Monthly sources |
 | `trials.yml` | Wednesday 04:11 | Clinical trials of the watched ingredients from ClinicalTrials.gov (`collectors/trials.py`); only new or updated studies are fetched. |
 | `report.yml` | Sunday, 05:00 Cairo | Weekly report (XLSX + PDF) for the week that has just ended, Sunday to Saturday |
@@ -557,6 +557,9 @@ Ingredients screen puts those changes next to **our own label** (6 Nov 2026, the
   source reads the page at all. The daily report leaves this line out, because the label watch runs weekly.
 - **Days.** Section 03 and the report filter by the Cairo day the change was **detected**, not by the date printed
   on the label (a label dated 1 October found on 3 November appears in the week of 3 November).
+- **A week without changes is a good week.** When every label is still at the version last read, the source is
+  "ok". Until 31 December 2026 such a run was written "no label read" and counted as a failure, and Canada, Iceland
+  and Japan stood as degraded with nothing wrong. It is a failure only when labels were asked for and none was read.
 - **One job per country** (`label-watch.yml`, 13 Nov 2026). Each label source has its own job on Monday, all at
   once (12 at a time), each with 330 minutes (`PHAROS_TIME_BUDGET_MIN`), far more than the slowest needs: DailyMed
   reads about 25 labels a minute, its 1,911 in about 80. Until then the seventeen sources shared one 78-minute
@@ -1503,11 +1506,15 @@ Deploying: apply migration 0107 before the new app (the tab calls its functions)
 
 ## PRAC agendas
 
-- **PRAC agendas.** The `ema-prac` source also reads the agendas and minutes of PRAC meetings
-  (`/en/committees/prac/prac-agendas-minutes-highlights`). An agenda names each substance PRAC will discuss,
-  weeks before a recommendation, so a watched ingredient on it becomes a notice (Safety update, "Agenda of the
-  PRAC meeting …") with the page where it is named. If that page stops listing documents, the run warns and the
-  signal recommendations are still read.
+- **PRAC agendas.** The `ema-prac` source also reads the agendas and minutes of PRAC meetings. EMA's open data
+  file of its events (`events-json-report_en.json`) names every meeting, and each meeting's own page carries its
+  agenda and, about two months later, its minutes; the meetings of the last 130 days and the next 10 are read. An
+  agenda names each substance PRAC will discuss, weeks before a recommendation, so a watched ingredient on it
+  becomes a notice (Safety update, "Agenda of the PRAC meeting …") with the page where it is named.
+- **When they cannot be read, the Sources screen says so.** Until 14 December 2026 one page listed them all. EMA
+  replaced it that day, and the run only wrote a warning in its log: for 17 days nobody could see it, and the
+  agenda EMA revised on 15 December was not read. A part that fails is now a note on the source ("1 item(s)
+  failed; first: PRAC agendas and minutes not read …"); the signal recommendations are still read.
 - **A revised agenda is read again.** EMA publishes an agenda as a draft and replaces it under the same address,
   marking it "Last updated". The revised agenda is a new notice ("… (updated 9 September 2026)", dated that
   day) whose PDF is screened again, so a substance added to it is not missed. An agenda never revised keeps
