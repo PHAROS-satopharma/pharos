@@ -451,6 +451,38 @@ def test_watch_product_without_archived_texts_compares_hashes():
     assert db.changes[0]["d"][0]["before"] is None
 
 
+FR_FOOTER = ("\nMINISTÈRE\nDU TRAVAIL, DE LA SANTÉ,\nDES SOLIDARITÉS\nET DES FAMILLES\nlegifrance.gouv.fr"
+             "\nParamètres d’affichage\nChoisissez un thème pour personnaliser l’apparence du site.")
+
+
+def _bdpm_page(s44: str, footer: str = "") -> str:
+    lines = ["1. DENOMINATION DU MEDICAMENT", "Test.", "4. DONNEES CLINIQUES", "4.3. Contre-indications", "Hypersensibilité.",
+             "4.4. Mises en garde spéciales et précautions d'emploi", s44, "4.8. Effets indésirables", "Nausées.",
+             "10. DATE DE MISE A JOUR DU TEXTE", "12 mars 2025", "Haut de page", *footer.split("\n")]
+    return "<main>" + "".join(f"<p>{ln}</p>" for ln in lines if ln) + "</main>"
+
+
+def test_the_footer_of_the_french_site_is_not_part_of_the_label():
+    got = bdpm.parse_rcp(_bdpm_page("Risque hépatique.", FR_FOOTER))
+    assert got == bdpm.parse_rcp(_bdpm_page("Risque hépatique."))
+    assert got["10"] == "12 mars 2025" and got["4.4"] == "Risque hépatique."
+
+
+def test_a_french_label_stored_with_the_footer_has_not_changed():
+    # Until 31 Dec 2026 the website's footer was kept as the end of section 10 of every RCP (269 labels). The
+    # first reading without it is no change; a real change found by the same reading still opens its issue.
+    url = bdpm.RCP_URL.format(cis="60025403")
+    product = {**PRODUCT, "national_id": "60025403", "country_code": "FR"}
+    now = bdpm.parse_rcp(_bdpm_page("Risque hépatique."))
+    stored = Snapshot(sections={**now, "10": now["10"] + "\nHaut de page" + FR_FOOTER}, lang="fr", source_url=url)
+    for s44, changed in (("Risque hépatique.", []), ("Risque hépatique grave.", [["4.4"]])):
+        db, ctx = SpcDb(), FakeCtx({url: _bdpm_page(s44).encode()})
+        watch_product(db, ctx, _Module(stored), "spc-bdpm", product, INGREDIENT)
+        issue = watch_product(db, ctx, bdpm, "spc-bdpm", product, INGREDIENT)
+        assert len(db.snapshots) == 2
+        assert [c["s"] for c in db.changes] == changed and bool(issue) == bool(changed)
+
+
 # ───────────────────────────── CIMA: one way of reading, one baseline ─────────────────────────────
 
 SECC_65059 = CIMA + "/docSegmentado/secciones/1?nregistro=65059"
