@@ -936,7 +936,7 @@ sources:
     # all_safety_news: two safety news of 2026 carried no category at all (Ontozry 13 Apr, klozapin 24 Mar).
     options: {all_safety_news: true}
 
-  # tga.gov.au drops every automated reader (GitHub's and any other network, 5 Nov to 31 Dec 2026), so
+  # tga.gov.au drops every automated reader (tried from GitHub and from one other network, 5 Nov to 31 Dec 2026), so
   # both lists are read from what TGA itself sends to the PV mailbox. tga-email receives that mail and hands each
   # subject below to its source; whatever neither takes (recalls, corrections, shortages) stays with tga-email.
   - id: tga-alerts
