@@ -681,6 +681,9 @@ took its place.
 - **UK.** MHRA is read from GOV.UK's search API, newest first. Paging stops at the first item already stored,
   and a backfill reads the whole list (`collectors/parsers/govuk.py`, `mhra-alerts` and `mhra-dsu`). The Atom
   feeds held only the newest 15–20 items.
+  MHRA types the date of a notice by hand and gets the year wrong a few times a year, mostly in January. A typed
+  date after GOV.UK's own publishing stamp, or more than a month before it, gives way to the stamp, so a new
+  letter is never filed as history for a typing mistake. An attached Word file (.docx) is read like a PDF.
 - **Filters.** What a source's keyword or category filter leaves out is kept in `filtered_item`, with its title
   and the reason (0074). The Sources screen shows the count. A keyword filter never drops a notice that names a
   watched ingredient.
