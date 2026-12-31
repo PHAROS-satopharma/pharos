@@ -134,6 +134,32 @@ def test_runs_and_source_runs(store, tag):
     assert sr["finished_at"] is not None
 
 
+def test_the_weeks_label_watch_is_done_only_when_nothing_is_left_to_read(store, tag):
+    # GitHub's late timer asks this before it reads a regulator again (collectors/run.py, 31 Dec 2026)
+    src = _source(store, tag)
+
+    def job(error, ok=True, schedule="weekly", days_ago=0):
+        run_id = store.create_run("cron", None, schedule)
+        sr_id = store.start_source_run(run_id, src.id)
+        store.finish_source_run(sr_id, http_status=200, items_seen=1, items_new=0, items_matched=0,
+                                error=error, duration_ms=1)
+        store.finish_run(run_id, ok)
+        store.db.execute("update source_run set started_at = now() - make_interval(days => %(d)s) where id = %(i)s",
+                         {"d": days_ago, "i": sr_id})
+
+    none = "8 product(s) without label text: the regulator publishes none for them"
+    assert not store.label_watch_done(src.id)
+    job("no label read: 3 error(s); first: x")
+    job("out of time: 40 label(s) left for the next run")
+    job(f"2 error(s); first: x; {none}")
+    job(none, ok=False)
+    job(none, schedule="daily")
+    job(None, days_ago=7)
+    assert not store.label_watch_done(src.id)
+    job(none)
+    assert store.label_watch_done(src.id)
+
+
 def test_source_state_sets_last_ok_only_when_ok(store, tag):
     src = _source(store, tag)
     store.set_source_state(src.id, health="degraded", consecutive_failures=1, ok=False)

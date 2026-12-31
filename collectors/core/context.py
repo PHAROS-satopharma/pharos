@@ -1,6 +1,7 @@
 """FetchContext: the only way a parser reaches the network.
 
-* polite: one request at a time per host, at least 2 s apart, a real browser User-Agent, 40 s timeout;
+* polite: one request at a time per host, at least 2 s apart, a real browser User-Agent (its own name on a
+  site that asks for that: ``HONEST_HOSTS``), 40 s timeout;
   a 429 or 503 ("slow down") is waited out (its Retry-After but at least 5 s, else 30 s, then 60 s) and
   retried twice, and that host's gap is doubled for the rest of the run (up to 8 s); a GET that stalls
   (read timeout, connection reset) or gets a server error (500, 502, 504) is tried again after 15 s and
@@ -46,6 +47,11 @@ log = logging.getLogger(__name__)
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+# A site that refuses the browser User-Agent above and answers a reader that says who it is. The Paul-Ehrlich-Institut
+# has answered 403 to "Chrome/130" since 16 Dec 2026, from GitHub and from Egypt alike, and 200 to this name
+# (31 Dec 2026). It is the plain truth about the reader, never a newer browser's name to get past a refusal.
+HONEST_AGENT = "PHAROS-monitor/1.0"
+HONEST_HOSTS = frozenset({"www.pei.de"})
 DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 TIMEOUT_S = 40.0
 # 2 s, not 1: on 5 Nov 2026 firewalls answered quick runs of reads with a captcha (infarmed.pt, six reads in
@@ -451,6 +457,8 @@ class FetchContext:
                 headers: dict | None = None, data: dict | None = None, json: Any = None,
                 raise_for_status: bool = True, retry_server_errors: bool = True) -> Fetched:
         hdrs = {"Accept": accept or DEFAULT_ACCEPT}
+        if (urlsplit(url).hostname or "").lower() in HONEST_HOSTS:
+            hdrs["User-Agent"] = HONEST_AGENT
         if headers:
             hdrs.update(headers)
         if method == "GET" and url in self._validators:

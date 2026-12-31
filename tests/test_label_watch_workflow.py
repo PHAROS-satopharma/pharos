@@ -69,3 +69,40 @@ def test_the_daily_run_has_the_browser_a_new_ingredients_label_watch_needs():
     which = next(s for s in flow["jobs"]["collect"]["steps"] if s.get("id") == "which")["run"]
     browser = next(line for line in which.splitlines() if "browser=true" in line)
     assert "daily" in browser.split(")")[0].split("in ", 1)[1].split("|")
+
+
+def test_the_late_github_timer_does_not_read_every_regulator_a_second_time(monkeypatch):
+    # every Monday from 30 Nov to 28 Dec 2026 the database's timer ran the watch at 04:13 UTC and GitHub's own came
+    # 6 to 15 hours later and ran all of it again
+    from collectors import run as run_mod
+    from collectors.core.memstore import MemoryStore
+
+    store = MemoryStore()
+    store.load_seed()
+    monkeypatch.setattr("collectors.core.memstore.MemoryStore", lambda: store)
+    monkeypatch.setattr(store, "load_seed", lambda: None)
+    started: list[str] = []
+    real = store.create_run
+    monkeypatch.setattr(store, "create_run", lambda *a, **k: started.append("run") or real(*a, **k))
+    argv = ["--no-db", "--schedule", "weekly", "--spc-source", "spc-cbg"]
+
+    def week(error, ok=True):
+        rid = real("cron", None, "weekly")
+        sid = store.start_source_run(rid, "spc-cbg")
+        store.finish_source_run(sid, error=error)
+        store.finish_run(rid, ok)
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    week("no label read: 3 error(s); first: x")
+    assert not store.label_watch_done("spc-cbg")            # a failed job is tried again by the late timer
+    week("out of time: 40 label(s) left for the next run")
+    assert not store.label_watch_done("spc-cbg")            # and so is one that left labels unread
+    week("8 product(s) without label text: the regulator publishes none for them", ok=False)
+    assert not store.label_watch_done("spc-cbg")
+    week("8 product(s) without label text: the regulator publishes none for them")
+    assert store.label_watch_done("spc-cbg") and not store.label_watch_done("spc-mhra")
+    assert run_mod.main(argv) == 0 and started == []        # nothing left to do: no run is even opened
+    # by hand, or from the database's timer, the watch always runs
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    run_mod.main(argv)
+    assert started == ["run"]

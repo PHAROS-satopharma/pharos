@@ -346,3 +346,22 @@ def test_the_infarmed_firewall_captcha_still_reads_as_a_bot_check():
     wordy = ("<html><body><h1>News</h1>" + "<p>A notice about a medicine and its risks.</p>" * 60
              + "<p>Please complete the captcha to subscribe.</p></body></html>")
     assert not looks_like_block_page(wordy)     # a page with much more to say than a security page
+
+
+def test_a_site_that_refuses_the_browser_name_is_told_who_reads_it(tmp_path):
+    # PEI has answered 403 to "Chrome/130" since 16 Dec 2026, and 200 to a reader that says who it is
+    from collectors.core.context import HONEST_AGENT, USER_AGENT
+
+    asked: dict[str, str] = {}
+
+    def handler(request):
+        asked[request.url.host] = request.headers["user-agent"]
+        return httpx.Response(200, content=b"<rss/>", headers={"content-type": "text/xml"})
+
+    ctx = FetchContext(None, "run", archive=Archive(tmp_path / "archive"),
+                       transport=httpx.MockTransport(handler), host_gap_s=0)
+    ctx.get("https://www.pei.de/feed.xml")
+    ctx.get("https://www.bfarm.de/feed.xml")
+    ctx.close()
+    assert asked == {"www.pei.de": HONEST_AGENT, "www.bfarm.de": USER_AGENT}
+    assert "Mozilla" not in HONEST_AGENT and "Chrome" not in HONEST_AGENT

@@ -1172,6 +1172,23 @@ def test_a_label_the_regulator_revised_is_read_first_and_an_unchanged_one_waits(
     assert (stats.revised, stats.unchanged) == (1, 1)
 
 
+def test_a_week_in_which_no_label_changed_is_not_a_failed_run():
+    # 28 and 31 Dec 2026, from the database: Belgium, Sweden and Japan ("no label read: no product found", 207, 97
+    # and 80 labels all current), Iceland (one ingredient without an ATC code) and Canada (115 products without a
+    # monograph) were counted as failed, and three of them stood as degraded with nothing wrong.
+    from collectors.spc.run import SpcStats
+
+    assert not SpcStats(products=207, discover_ok=9, unchanged=201).failed(9)
+    assert not SpcStats(products=23, discover_ok=9, unchanged=23, errors=["discover Ivy leaf: partial list"]).failed(9)
+    assert not SpcStats(products=174, discover_ok=9, unchanged=59, none_published=115).failed(9)
+    # still failures: every label asked for went wrong (Canada, 28 Dec), or came back without text
+    assert SpcStats(products=174, discover_ok=9, unchanged=59, errors=["x"] * 115, label_errors=115).failed(9)
+    assert SpcStats(products=10, discover_ok=9, unchanged=8, no_label=2).failed(9)
+    # and so are products listed with nothing read and nothing known, and lists that never answered
+    assert SpcStats(products=10, discover_ok=9).failed(9)
+    assert SpcStats(products=10, unchanged=10).failed(9)
+
+
 def test_a_source_without_listed_versions_reads_every_label():
     from collectors.spc.run import SpcStats, plan_reads
 

@@ -593,6 +593,14 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.spc_source not in MODULES:
             raise SystemExit(f"unknown label source {args.spc_source}")
+        # The database's back-up timer starts the week's label watch at 04:13 UTC when GitHub is late, and GitHub's
+        # own timer then came 6 to 15 hours later and read every regulator's list a second time (each Monday from
+        # 30 Nov to 28 Dec 2026). The late one now reads only a source whose job failed or left a note.
+        if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and store.label_watch_done(args.spc_source):
+            log.info("%s: this week's label watch is already done", args.spc_source)
+            if db is not None:
+                db.close()
+            return 0
     else:
         sync_catalogue(store)
     # a job of the weekly label watch serves the weekly slot: the database's back-up timer sees it started (0112)

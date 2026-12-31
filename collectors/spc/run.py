@@ -105,6 +105,7 @@ class SpcStats:
     none_published: int = 0      # the regulator publishes no label for the product (the module's None)
     discover_ok: int = 0
     errors: list[str] = field(default_factory=list)
+    label_errors: int = 0        # labels asked for that could not be read (each also in errors)
     out_of_time: bool = False
     labels_left: int = 0         # products found but not read this run (out of time)
     revised: int = 0             # labels read first: the regulator lists a new version
@@ -112,13 +113,20 @@ class SpcStats:
     ingredients_left: int = 0    # ingredients not even looked up this run (out of time)
 
     def failed(self, ingredients: int) -> bool:
-        """Nothing worked: no discovery answered, or products were found and no label was read.
-        Running out of time is not a failure of the source."""
+        """Nothing worked: no discovery answered, or labels were asked for and none was read.
+        Running out of time is not a failure of the source, nor is a week in which no label changed."""
         if self.out_of_time:
             return False
         if ingredients and not self.discover_ok:
             return True
-        return self.products > 0 and self.labels_read == 0
+        if not self.products or self.labels_read:
+            return False
+        if self.unchanged:
+            # Every label listed at the version last read is a week in which nothing changed, not a week without
+            # labels: until 31 Dec 2026 it was written "no label read" and counted as a failure (Belgium, Canada,
+            # Iceland, Japan and Sweden). It failed only when labels were asked for and not one answered.
+            return self.label_errors + self.no_label > 0 and not self.none_published
+        return True
 
     def error_text(self) -> str | None:
         notes = []
@@ -591,6 +599,7 @@ def _watch_source(ctx, db, module, source_id: str, ingredients: list[dict], stat
         except SourceBlocked:
             raise
         except Exception as exc:  # noqa: BLE001 - recorded, next product; not marked read, so first next time
+            stats.label_errors += 1
             stats.errors.append(redact(f"{product['national_id']}: {type(exc).__name__}: {exc}"))
             log.warning("SPC %s %s: %s", source_id, product["national_id"], redact(exc))
             mark_unread(db, product["id"], redact(f"{type(exc).__name__}: {exc}"))

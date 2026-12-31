@@ -153,6 +153,15 @@ class MemoryStore:
     def finish_run(self, run_id: str, ok: bool) -> None:
         self.run[run_id].update(finished_at=_now(), ok=ok)
 
+    def label_watch_done(self, source_id: str, days: int = 3) -> bool:
+        from collectors.core.store import NONE_PUBLISHED_ONLY
+
+        since = _now() - timedelta(days=days)
+        return any(sr["source_id"] == source_id and sr.get("finished_at")
+                   and (not sr["error"] or re.match(NONE_PUBLISHED_ONLY, sr["error"]))
+                   and sr["started_at"] > since and self.run[sr["run_id"]]["ok"]
+                   and self.run[sr["run_id"]]["schedule"] == "weekly" for sr in self.source_run.values())
+
     def start_source_run(self, run_id: str, source_id: str) -> str:
         sid = _id()
         self.source_run[sid] = {"id": sid, "run_id": run_id, "source_id": source_id,
