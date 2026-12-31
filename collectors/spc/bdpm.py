@@ -28,6 +28,7 @@ Source ``spc-bdpm``; country FR; French.
 from __future__ import annotations
 
 import os
+import re
 import unicodedata
 
 from collectors.core.context import FetchError
@@ -120,10 +121,21 @@ def wanted(section: str) -> bool:
     return section == "10" or section in WATCHED_EU or parent in WATCHED_EU
 
 
+# The page's own text ends at its "Haut de page" link; the website's footer and display settings follow (19 labels
+# read 31 Dec 2026). How much of them ended up in the label's last section depended on the lxml version.
+_PAGE_END = re.compile(r"\nHaut de page(?:\nMINIST.*)?\Z", re.DOTALL)
+
+
+def tidy_sections(sections: dict[str, str]) -> dict[str, str]:
+    """The sections without the website's footer. ``watch_product`` also tidies the archived reading it
+    compares with, so a label stored with the footer does not seem to have changed."""
+    return {k: _PAGE_END.sub("", v) for k, v in sections.items()}
+
+
 def parse_rcp(html) -> dict[str, str]:
     doc = soup(html)
     node = doc.select_one("#textDocument") or doc.select_one("main") or doc.body or doc
-    return {k: v for k, v in split_numbered(block_text(node)).items() if wanted(k)}
+    return tidy_sections({k: v for k, v in split_numbered(block_text(node)).items() if wanted(k)})
 
 
 def snapshot(ctx, product: dict) -> Snapshot | None:

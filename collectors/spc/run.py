@@ -502,6 +502,9 @@ def watch_product(db, ctx, module, source_id: str, product: dict, ingredient: di
             log.info("SPC %s %s: read as %r for the first time, and revised (%s): compared with "
                      "the reading before", source_id, product["national_id"], snap.method,
                      snap.doc_date)
+    tidy = getattr(module, "tidy_sections", None)
+    if tidy and before:
+        before = tidy(before)                  # what an older reading took from the website, not the label
     with db.transaction():
         row = db.fetchone(
             """insert into spc_snapshot (spc_product_id, doc_date, sha256, r2_key, section_hashes,
