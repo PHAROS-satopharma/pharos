@@ -467,6 +467,8 @@ class Runner:
                  if s.parser == "email_inbox" and s.options.get("from_domains")}
         if not allow:
             return
+        # a source that reads part of another's mail (tga-alerts) was not read either when the mailbox was not
+        readers = [*allow, *(s.id for s in sources if s.options.get("mailbox") in allow)]
         from collectors.core import imap_inbox
 
         held: dict[str, int] = {}
@@ -478,13 +480,13 @@ class Runner:
                                        "(no DMARC, DKIM or SPF pass) or too big")
         except RuntimeError as exc:
             if str(exc) == NOT_CONFIGURED:
-                for sid in allow:
+                for sid in readers:
                     self.imap_note[sid] = NOT_CONFIGURED
             else:
-                for sid in allow:
+                for sid in readers:
                     self.imap_note[sid] = f"imap: {exc}"[:300]
         except Exception as exc:  # noqa: BLE001 - mail trouble never stops the web sources
-            for sid in allow:
+            for sid in readers:
                 self.imap_note[sid] = f"imap: {type(exc).__name__}: {exc}"[:300]
 
     def run(self, sources: list[SourceConfig]) -> bool:

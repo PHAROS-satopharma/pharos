@@ -228,7 +228,8 @@ def test_runner_notes_imap_not_configured(tmp_path):
     sync_catalogue(store)
     _, sources, _ = load_catalogue()
     mail_sources = [s for s in sources if s.parser == "email_inbox"]
-    mail_ids = {"fimea-email", "tga-email", "fda-email", "famhp-email", "hc-email"}
+    # tga-alerts and tga-updates read part of tga-email's mail: they were not read either
+    mail_ids = {"fimea-email", "tga-email", "fda-email", "famhp-email", "hc-email", "tga-alerts", "tga-updates"}
     assert {s.id for s in mail_sources} == mail_ids
     empty = types.SimpleNamespace(STRUCTURED_FIELDS=[], list_items=lambda ctx, src: [])
     ctx = types.SimpleNamespace(db=None, run_id=store.create_run("manual", None), first_status=None,
@@ -242,7 +243,7 @@ def test_runner_notes_imap_not_configured(tmp_path):
 
 def test_fda_and_famhp_mail_reach_their_own_sources():
     _, sources, _ = load_catalogue()
-    allow = {s.id: s.options["from_domains"] for s in sources if s.parser == "email_inbox"}
+    allow = {s.id: s.options["from_domains"] for s in sources if s.options.get("from_domains")}
 
     def owner(domain):
         return {sid for sid, doms in allow.items() if imap_inbox.domain_matches(domain, doms)}

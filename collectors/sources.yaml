@@ -936,33 +936,46 @@ sources:
     # all_safety_news: two safety news of 2026 carried no category at all (Ontozry 13 Apr, klozapin 24 Mar).
     options: {all_safety_news: true}
 
+  # tga.gov.au drops every automated reader (tried from GitHub and from one other network, 5 Nov to 31 Dec 2026), so
+  # both lists are read from what TGA itself sends to the PV mailbox. tga-email receives that mail and hands each
+  # subject below to its source; whatever neither takes (recalls, corrections, shortages) stays with tga-email.
   - id: tga-alerts
     regulator: TGA
     kind: safety
-    channel: browser
+    channel: email
     url: https://www.tga.gov.au/news/safety-alerts
     page: https://www.tga.gov.au/news/safety-alerts
-    parser: tga
-    enabled: false
-    # TGA (Akamai) cuts connections from datacenter addresses (ERR_HTTP2_PROTOCOL_ERROR); read as tga-email.
-    notes: "Switched off on purpose: TGA's site refuses our servers, so this page cannot be read. TGA's safety alerts and updates arrive by e-mail instead. Switched on, it only adds failed checks."
+    parser: email_inbox
     languages: [en]
-    schedule: 12h
-    expected_max_gap_days: 30
+    schedule: 4h
+    expected_max_gap_days: 60
+    notes: >-
+      TGA's site refuses every automated reader, so its safety alerts are read from the e-mail TGA sends for each
+      one, the same day.
+    options:
+      mailbox: tga-email
+      subjects: &tga_alerts '^\s*(safety (alert|advisor(y|ies))|alert/advisory|monitoring communication)\b'
+      web_domain: tga.gov.au
+      doc_type: safety_alert
 
   - id: tga-updates
     regulator: TGA
     kind: safety
-    channel: browser
+    channel: email
     url: https://www.tga.gov.au/news/safety-updates
     page: https://www.tga.gov.au/news/safety-updates
-    parser: tga
-    enabled: false
-    # TGA (Akamai) cuts connections from datacenter addresses (ERR_HTTP2_PROTOCOL_ERROR); read as tga-email.
-    notes: "Switched off on purpose: TGA's site refuses our servers, so this page cannot be read. TGA's safety alerts and updates arrive by e-mail instead. Switched on, it only adds failed checks."
+    parser: email_inbox
     languages: [en]
-    schedule: 12h
+    schedule: 4h
     expected_max_gap_days: 60
+    notes: >-
+      TGA's site refuses every automated reader, so its safety updates are read from the Health Professional Update
+      TGA e-mails every few weeks, which lists them.
+    options:
+      mailbox: tga-email
+      subjects: &tga_updates '\bhealth professional update\b|^\s*((medicines?|medical devices?) )?safety updates?\b|\bproduct information (safety )?updates?\b'
+      web_domain: tga.gov.au
+      doc_type: safety_update
 
   # ───────────── Email ingestion (pharos@satopharma.com) ─────────────
   - id: fimea-email
@@ -982,17 +995,23 @@ sources:
     regulator: TGA
     kind: safety
     channel: email
-    url: https://www.tga.gov.au/news/safety-alerts
-    page: https://www.tga.gov.au/news/safety-alerts
+    url: https://www.tga.gov.au/safety/recalls-and-other-market-actions/market-actions
+    page: https://www.tga.gov.au/safety/recalls-and-other-market-actions/market-actions
     parser: email_inbox
     languages: [en]
     schedule: 4h
     expected_max_gap_days: 60
     notes: >-
-      TGA cuts the connection from datacenter addresses, so its Safety Information notifications are read
-      from the mailbox. They are sent through the Department of Health's Swift Digital portal
+      TGA's site refuses every automated reader, so the e-mails of its Safety Information and Health Professional
+      Update lists are read instead: recalls, product corrections and shortages here, safety alerts and safety
+      updates in sources of their own. They are sent through the Department of Health's Swift Digital portal
       (tgacomms.health.gov.au), hence health.gov.au.
-    options: {from_domains: [tga.gov.au, health.gov.au], web_domain: tga.gov.au}
+    options:
+      from_domains: [tga.gov.au, health.gov.au]
+      web_domain: tga.gov.au
+      # a source switched off on the Sources screen takes nothing: its mail stays here
+      hand_over: {tga-alerts: *tga_alerts, tga-updates: *tga_updates}
+      doc_type_rules: [{match: '\brecall', doc_type: recall}]
 
   - id: fda-email
     regulator: FDA

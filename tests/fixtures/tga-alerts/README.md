@@ -1,9 +1,11 @@
 # tga-alerts (PHAROS fixture)
 
-Source: https://www.tga.gov.au/safety/safety-alerts (TGA, Australia; English).
+Source: TGA's safety alerts and advisories (Australia; English), https://www.tga.gov.au/news/safety-alerts.
 
-Not reachable from the build machine on 4 November 2026: a plain request timed out after 40 s with 0 bytes
-(the site drops non-browser clients). No page could be saved, so there is no HTML fixture.
-The parser `collectors/parsers/tga.py` reads it with the headless browser (`channel: browser`) and
-raises `SourceBlocked` on a challenge page; `tga-email` (newsletter) is the second path in.
-Tests cover its option logic only; no page is invented.
+tga.gov.au drops every automated reader: a plain request on 4 November 2026, the headless browser on 126 of 126 reads
+in December 2026, its RSS feeds from GitHub, and PHAROS under its own name from another network. The page is never read
+by a program; the alerts are read from the e-mail TGA sends for each one (`tga-email`'s mail, parser `email_inbox`).
+The mail's links run through tgacomms.health.gov.au, whose robots.txt refuses automated readers: never followed.
+
+`tests/test_tga_mail.py` holds the subjects of the first 22 mails exactly as sent. On 31 December 2026 the page, opened
+by a person, listed three alerts published since the first mail (1, 15 and 18 December); all three were among them.
