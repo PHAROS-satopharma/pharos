@@ -14,7 +14,7 @@ import { SectionHead } from '../../ui/Text';
 import { cx } from '../../ui/cx';
 import { DecisionButtons } from './DecisionButtons';
 import { OurLabel } from './OurLabel';
-import { LabelWatch } from './LabelWatch';
+import { LabelWatch } from './LabelWatchPanel';
 import { labelChangesKey, useLabelChanges } from './queries';
 import { WatchLane } from './watchLane';
 import type { DiffSection, Findings, GapSection, GapStatus, LabelChange, Mention } from './types';

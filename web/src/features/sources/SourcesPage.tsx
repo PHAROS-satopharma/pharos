@@ -27,7 +27,7 @@ import {
 } from './queries';
 import { AddSource } from './AddSource';
 import { AddAuthority, PageForm, RemovePage } from './PageEdit';
-import { LiteratureRefs } from './LiteratureRefs';
+import { LiteratureRefs } from './LiteratureRefsPanel';
 import { ChangeSource, RemoveSource } from './SourceEdit';
 import { useLabelWatchSources, watchLine } from './labelWatchLine';
 import { listLine, useListChecks, type ListCheckRow } from './listCheck';

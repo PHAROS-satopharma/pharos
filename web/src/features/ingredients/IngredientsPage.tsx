@@ -21,10 +21,10 @@ import { AddIngredient } from './AddIngredient';
 import { EditIngredient } from './EditIngredient';
 import { JapanCodeEdit } from './JapanCodeEdit';
 import { localTerms } from './japanCode';
-import { RemoveIngredient } from './RemoveIngredient';
-import { Readiness } from './Readiness';
-import { MatchAudit } from './MatchAudit';
-import { SearchProfile } from './SearchProfile';
+import { RemoveIngredient } from './RemoveIngredientPanel';
+import { Readiness } from './ReadinessPanel';
+import { MatchAudit } from './MatchAuditPanel';
+import { SearchProfile } from './SearchProfilePanel';
 import { DRUG_CLASS_SELECT, classesOf, type DrugClass } from './drugClasses';
 
 interface IngredientWithTerms extends Ingredient {

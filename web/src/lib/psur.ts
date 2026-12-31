@@ -1,5 +1,5 @@
 // The EURD reporting interval of an ingredient, as EMA's list sets it (eurd_entry, 0028). The PSUR pack on Reports
-// (features/reports/Packs.tsx) starts from it; collectors/report_pack.py (interval_for) works it out the same way.
+// (features/reports/PacksPanel.tsx) starts from it; collectors/report_pack.py (interval_for) works it out the same way.
 // Pure helpers, no I/O.
 
 /** One row of EMA's EURD list for an ingredient, as eurd_entry holds it. */
