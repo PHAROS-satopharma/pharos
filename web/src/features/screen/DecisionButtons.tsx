@@ -12,7 +12,7 @@ import { cx } from '../../ui/cx';
 import { canSend, clockLine, earliestSentDay, isClockRefusal, withDecidedClock, withSent, withWithdrawn } from './clock';
 import { DECISION_LABEL, choicesFor, isStaleDecision, needsReason, withDecision } from './decision';
 import { patchFindings, reloadFindings, staleElsewhere } from './findingsCache';
-import { SignalSteps } from './SignalSteps';
+import { SignalSteps } from './SignalStepsPanel';
 import type { AuthoritySent, Decided, Decision, Findings, FindingState, IngredientScreenData } from './types';
 import '../../styles/clock.css';
 

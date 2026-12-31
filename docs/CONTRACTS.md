@@ -223,7 +223,7 @@ only when a row really changes, so the collector's catalogue upsert logs nothing
 other than `health`, `consecutive_failures`, `last_ok_at`, `last_item_at` changes; those are the collector's state
 after each read, already in `source_run`); `supabase/tests/audit_source.sql`.
 
-**Literature references, Global and Local** (0101, Dr Sama 8 Nov 2026; `web/src/features/sources/LiteratureRefs.tsx`,
+**Literature references, Global and Local** (0101, Dr Sama 8 Nov 2026; `web/src/features/sources/LiteratureRefsPanel.tsx`,
 rules in `literatureRefs.ts`; `supabase/tests/literature_refs.sql`):
 
 ```
@@ -444,7 +444,7 @@ within 2 days: store `signal_reminders(today, within_days)` reads `overdue_items
 `signal` joined to `v_signal_table` (`signal_id, ref, title, ingredient, ingredient_id, stage, next_due,
 days_left`). Weekly report: `signal_cell()` on each decision row and each mention ("SIG-2026-001 · Validation ·
 due 5 Dec 2026"), summary "Signals open: N (M steps late)" from `v_signal_table`. Web:
-`web/src/features/screen/signalSteps.ts`, `SignalSteps.tsx` (rendered by `DecisionButtons` when
+`web/src/features/screen/signalSteps.ts`, `SignalStepsPanel.tsx` (rendered by `DecisionButtons` when
 `finding.signal` exists; `rpc('signal_take_step', {…, p_from_stage: signal.stage})`, then `finding_state` for the
 notice and `withSignal` on the screen's cache; PH409 reloads like a stale decision), `styles/signal-steps.css`.
 SQL test: `supabase/tests/signal_in_finding.sql`; vitest `signalSteps.test.ts`; Python `tests/test_reminders.py`,
@@ -549,7 +549,7 @@ Her words, shared by `web/src/features/ingredients/readiness.ts` and `collectors
 (up to three country names, else `n countries`), `nobody receives its Telegram messages yet`.
 
 Collector: `collectors/eurd.py` (daily, `collect.yml` step "EURD list"; `eurd_entry` as 0028). Web:
-`Readiness.tsx` (rpc `ingredient_readiness`, query key `['ingredient-readiness', id]`), `readiness.ts`,
+`ReadinessPanel.tsx` (rpc `ingredient_readiness`, query key `['ingredient-readiness', id]`), `readiness.ts`,
 `styles/readiness.css`; the Japan code is an `ingredient_term` kind `code`, lang `ja`, country `JP`, mode `exact`,
 source `pmda` (`TermEditor.tsx`). SQL test: `supabase/tests/ingredient_readiness.sql`; Python: `tests/test_eurd.py`,
 `tests/test_report_weekly.py`; web: `readiness.test.ts`.
@@ -572,7 +572,7 @@ sign_record(p_kind, p_id, p_meaning sign_meaning, p_comment) returns uuid   -- 0
 ```
 
 Web: Reports (`web/src/features/reports/ReportsPage.tsx`, `FileHash.tsx`), `web/src/features/signoff/`
-(`SignOff.tsx`: query key `['sign-off', kind, id]`, reads `sign_off` and `record_fingerprint`; `signoff.ts`:
+(`SignOffPanel.tsx`: query key `['sign-off', kind, id]`, reads `sign_off` and `record_fingerprint`; `signoff.ts`:
 `shortHash`, `signatureState`, `STATE_LABEL` "Fingerprint matches" / "File changed since signing",
 `defaultMeaning`), `styles/signoff.css`. Workflow: `db-backup.yml` verify-archive samples 50 originals plus 10
 `weekly_report` / `monthly_report` / made `report_request` (pack) files. SQL test: `supabase/tests/sign_off_weekly.sql`; web: `signoff.test.ts`.
@@ -610,7 +610,7 @@ inspection pack to `admins()` only. `SIGNATURES_SQL` (the inspection pack's sign
 fingerprint now as `record_fingerprint()` does, signals included.
 Workflow: `collect.yml` steps "Packs waiting?" and "Packs on request" (last; `!cancelled()`; never on a dry run;
 20 minutes; never weekly or classes). Web: `web/src/lib/psur.ts` (`frequencyMonths`, `intervalFor`), `features/reports/packs.ts`,
-`Packs.tsx` (query key `['report-requests']`), `styles/reports-packs.css`. Tests: `tests/test_report_pack.py`,
+`PacksPanel.tsx` (query key `['report-requests']`), `styles/reports-packs.css`. Tests: `tests/test_report_pack.py`,
 `tests/test_store_pg.py`, `supabase/tests/report_request.sql`, `packs.test.ts`, `psur.test.ts`.
 
 ## The search profile: groups, the class above, groups by hand (0049)
@@ -794,7 +794,7 @@ revoke delete on ingredient, source from authenticated   -- the two functions ar
 The collector (`collectors/run.py` `Runner.run_source`): a source removed after the run listed it (its
 `source_run` insert refused, `get_source` None) is skipped with a warning; the rest of the run goes on.
 
-Web: `RemoveIngredient.tsx` and `removeIngredient.ts` (the answer's words) under `features/ingredients/`;
+Web: `RemoveIngredientPanel.tsx` and `removeIngredient.ts` (the answer's words) under `features/ingredients/`;
 `SourceEdit.tsx` (`ChangeSource`: schedule and notes of an origin 'user' source, never its kind, which would
 re-file what it found; `RemoveSource`) under `features/sources/`. A source a person adds never publishes 'spc'
 (`USER_SOURCE_KINDS`, `lib/types.ts`): only the label watch reads those. SQL test: `supabase/tests/remove_ingredient_and_source.sql`.

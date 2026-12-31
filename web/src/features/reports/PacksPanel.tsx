@@ -11,7 +11,7 @@ import { Field, Input } from '../../ui/Input';
 import { Select } from '../../ui/Select';
 import { Empty, ErrorNote, Loading, Notice } from '../../ui/States';
 import { useIngredientList } from '../people/useIngredientList';
-import { SignOff } from '../signoff/SignOff';
+import { SignOff } from '../signoff/SignOffPanel';
 import { FileHash } from './FileHash';
 import {
   type PackKind,

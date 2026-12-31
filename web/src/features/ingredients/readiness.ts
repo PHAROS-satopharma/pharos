@@ -1,5 +1,5 @@
 // How far an ingredient is prepared, in her words (ingredient_readiness(), migrations 0045 and 0082). Pure: the
-// component (Readiness.tsx) reads the database; collectors/report_weekly.py (readiness_items, readiness_text) says
+// component (ReadinessPanel.tsx) reads the database; collectors/report_weekly.py (readiness_items, readiness_text) says
 // the same, and tests/test_report_weekly.py holds both to these phrases.
 import { formatDate } from '../../lib/format';
 import { languageName } from '../../lib/labels';

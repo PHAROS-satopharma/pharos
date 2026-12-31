@@ -1,6 +1,6 @@
 // Literature references, Global and Local (Dr Sama, 8 Nov 2026; migration 0101). Pure helpers, no I/O: the
 // wording of each line, the week's Cairo days, and the rules of the Add/Change form. The reads and writes are in
-// LiteratureRefs.tsx and run under literature_ref's admin policy and record_literature_check() (0101).
+// LiteratureRefsPanel.tsx and run under literature_ref's admin policy and record_literature_check() (0101).
 
 import { cleanUrl, sameAddress } from './pageRules';
 

@@ -14,9 +14,9 @@ import { Table } from '../../ui/Table';
 import { PageHead, SectionHead } from '../../ui/Text';
 import { Stat, StatRow } from '../../ui/Stat';
 import { useSources } from '../sources/queries';
-import { SignOff } from '../signoff/SignOff';
+import { SignOff } from '../signoff/SignOffPanel';
 import { FileHash } from './FileHash';
-import { Packs } from './Packs';
+import { Packs } from './PacksPanel';
 import {
   type DailyReport,
   type WeeklyReport,
